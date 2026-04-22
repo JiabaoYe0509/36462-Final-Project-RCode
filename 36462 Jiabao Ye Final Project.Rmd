@@ -1,0 +1,2243 @@
+---
+title: "36462 Final Project Jiabao Ye"
+author: "Jiabao Ye"
+date: "2026-04-11"
+output: pdf_document
+---
+
+# Data cleaning, target definition, basic EDA, and baseline modeling
+## Separate departures and arrivals first
+
+```{r setting}
+df2023 <- read.csv("flights2023.csv")
+df2024 <- read.csv("flights2024.csv")
+```
+
+
+```{r selectPIT}
+# Departures from PIT
+dep23 <- subset(df2023, ORIGIN == "PIT")
+dep24 <- subset(df2024, ORIGIN == "PIT")
+
+# Arrivals to PIT
+arr23 <- subset(df2023, DEST == "PIT")
+arr24 <- subset(df2024, DEST == "PIT")
+
+# Quick row count check
+data.frame(
+  dataset = c("dep23", "dep24", "arr23", "arr24"),
+  n = c(nrow(dep23), nrow(dep24), nrow(arr23), nrow(arr24))
+)
+```
+
+## Check whether the target is usable in departures
+```{r check1}
+eda_target <- function(d) {
+  data.frame(
+    n = nrow(d),
+    dep_del15_na = sum(is.na(d$DEP_DEL15)),
+    cancelled = sum(d$CANCELLED == 1, na.rm = TRUE),
+    diverted = sum(d$DIVERTED == 1, na.rm = TRUE),
+    delay_rate = mean(d$DEP_DEL15, na.rm = TRUE)
+  )
+}
+
+rbind(
+  dep23 = eda_target(dep23),
+  dep24 = eda_target(dep24)
+)
+```
+## Very basic visualization
+```{r eda1}
+counts <- rbind(
+  dep23 = table(dep23$DEP_DEL15, useNA = "ifany"),
+  dep24 = table(dep24$DEP_DEL15, useNA = "ifany")
+)
+
+pcts <- round(100 * counts / rowSums(counts), 1)
+labels_text <- paste0(counts, "\n(", pcts, "%)")
+
+bp <- barplot(
+  counts,
+  beside = TRUE,
+  main = "DEP_DEL15 Comparison: dep23 vs dep24",
+  xlab = "DEP_DEL15",
+  ylab = "Count",
+  col = c("#4C72B0", "#DD8452"),
+  border = NA,
+  legend.text = TRUE,
+  args.legend = list(x = "topright", bty = "n"),
+  ylim = c(0, max(counts) * 1.2)
+)
+
+text(
+  x = bp,
+  y = counts,
+  labels = labels_text,
+  pos = 3,
+  cex = 0.8
+)
+```
+## check target missingness against cancellation/diversion
+```{r checkmiss}
+table(dep23$CANCELLED, is.na(dep23$DEP_DEL15), useNA = "ifany")
+table(dep24$CANCELLED, is.na(dep24$DEP_DEL15), useNA = "ifany")
+
+table(dep23$DIVERTED, is.na(dep23$DEP_DEL15), useNA = "ifany")
+table(dep24$DIVERTED, is.na(dep24$DEP_DEL15), useNA = "ifany")
+
+table(dep23$CANCELLED, dep23$DEP_DEL15, useNA = "ifany")
+table(dep24$CANCELLED, dep24$DEP_DEL15, useNA = "ifany")
+
+dep23_clean <- subset(dep23, CANCELLED == 0)
+dep24_clean <- subset(dep24, CANCELLED == 0)
+
+data.frame(
+  dataset = c("dep23_clean", "dep24_clean"),
+  n = c(nrow(dep23_clean), nrow(dep24_clean)),
+  delay_rate = c(mean(dep23_clean$DEP_DEL15), mean(dep24_clean$DEP_DEL15))
+)
+```
+
+## Delay rate by month/day of week/scheduled departure hour
+```{r delaymonth}
+month_delay23 <- aggregate(DEP_DEL15 ~ MONTH, data = dep23_clean, mean)
+month_delay24 <- aggregate(DEP_DEL15 ~ MONTH, data = dep24_clean, mean)
+
+
+dow_delay23 <- aggregate(DEP_DEL15 ~ DAY_OF_WEEK, data = dep23_clean, mean)
+dow_delay24 <- aggregate(DEP_DEL15 ~ DAY_OF_WEEK, data = dep24_clean, mean)
+
+dep23_clean$CRS_DEP_HOUR <- dep23_clean$CRS_DEP_TIME %/% 100
+dep24_clean$CRS_DEP_HOUR <- dep24_clean$CRS_DEP_TIME %/% 100
+
+hour_delay23 <- aggregate(DEP_DEL15 ~ CRS_DEP_HOUR, data = dep23_clean, mean)
+hour_delay24 <- aggregate(DEP_DEL15 ~ CRS_DEP_HOUR, data = dep24_clean, mean)
+
+
+month_delay23
+month_delay24
+
+dow_delay23
+dow_delay24
+
+hour_delay23
+hour_delay24
+```
+
+## Plot those findings then
+```{r plotmonthweekhour}
+y_lim_month <- range(c(month_delay23$DEP_DEL15, month_delay24$DEP_DEL15), na.rm = TRUE)
+y_lim_month[1] <- y_lim_month[1] * 0.95
+y_lim_month[2] <- y_lim_month[2] * 1.15
+
+plot(
+  month_delay23$MONTH, month_delay23$DEP_DEL15,
+  type = "b",
+  xlab = "Month",
+  ylab = "Delay Rate",
+  main = "Delay Rate by Month: 2023 vs 2024",
+  col = "#4C72B0",
+  pch = 16,
+  lwd = 2,
+  ylim = y_lim_month,
+  xaxt = "n",
+  bty = "l"
+)
+
+axis(1, at = 1:12)
+
+lines(
+  month_delay24$MONTH, month_delay24$DEP_DEL15,
+  type = "b",
+  col = "#DD8452",
+  pch = 16,
+  lwd = 2
+)
+
+legend(
+  "topright",
+  legend = c("2023", "2024"),
+  col = c("#4C72B0", "#DD8452"),
+  pch = 16,
+  lty = 1,
+  lwd = 2,
+  bty = "n"
+)
+
+
+y_lim_hour <- range(c(hour_delay23$DEP_DEL15, hour_delay24$DEP_DEL15), na.rm = TRUE)
+y_lim_hour[1] <- y_lim_hour[1] * 0.95
+y_lim_hour[2] <- y_lim_hour[2] * 1.15
+
+plot(
+  hour_delay23$CRS_DEP_HOUR, hour_delay23$DEP_DEL15,
+  type = "b",
+  xlab = "Scheduled Departure Hour",
+  ylab = "Delay Rate",
+  main = "Delay Rate by Scheduled Hour: 2023 vs 2024",
+  col = "#4C72B0",
+  pch = 16,
+  lwd = 2,
+  ylim = y_lim_hour,
+  bty = "l"
+)
+
+lines(
+  hour_delay24$CRS_DEP_HOUR, hour_delay24$DEP_DEL15,
+  type = "b",
+  col = "#DD8452",
+  pch = 16,
+  lwd = 2
+)
+
+legend(
+  "topleft",
+  legend = c("2023", "2024"),
+  col = c("#4C72B0", "#DD8452"),
+  pch = 16,
+  lty = 1,
+  lwd = 2,
+  bty = "n"
+)
+
+```
+## Check both delay rate and flight count
+```{r month/hour count}
+month_sum23 <- aggregate(DEP_DEL15 ~ MONTH, data = dep23_clean,
+                         function(x) c(rate = mean(x), n = length(x)))
+month_sum24 <- aggregate(DEP_DEL15 ~ MONTH, data = dep24_clean,
+                         function(x) c(rate = mean(x), n = length(x)))
+
+month_sum23 <- data.frame(
+  MONTH = month_sum23$MONTH,
+  rate = month_sum23$DEP_DEL15[, "rate"],
+  n = month_sum23$DEP_DEL15[, "n"]
+)
+
+month_sum24 <- data.frame(
+  MONTH = month_sum24$MONTH,
+  rate = month_sum24$DEP_DEL15[, "rate"],
+  n = month_sum24$DEP_DEL15[, "n"]
+)
+
+month_sum23
+month_sum24
+
+
+hour_sum23 <- aggregate(DEP_DEL15 ~ CRS_DEP_HOUR, data = dep23_clean,
+                        function(x) c(rate = mean(x), n = length(x)))
+hour_sum24 <- aggregate(DEP_DEL15 ~ CRS_DEP_HOUR, data = dep24_clean,
+                        function(x) c(rate = mean(x), n = length(x)))
+
+hour_sum23 <- data.frame(
+  CRS_DEP_HOUR = hour_sum23$CRS_DEP_HOUR,
+  rate = hour_sum23$DEP_DEL15[, "rate"],
+  n = hour_sum23$DEP_DEL15[, "n"]
+)
+
+hour_sum24 <- data.frame(
+  CRS_DEP_HOUR = hour_sum24$CRS_DEP_HOUR,
+  rate = hour_sum24$DEP_DEL15[, "rate"],
+  n = hour_sum24$DEP_DEL15[, "n"]
+)
+
+hour_sum23
+hour_sum24
+```
+
+Note that We did not ignore DAY_OF_WEEK because it was insignificant. We checked it, but its effect was much weaker and less visually striking than MONTH and CRS_DEP_HOUR, so we prioritized the stronger temporal patterns first in the EDA.
+
+## Check carrier
+```{r carrierdelaycount}
+carrier_sum23 <- aggregate(DEP_DEL15 ~ OP_UNIQUE_CARRIER, data = dep23_clean,
+                           function(x) c(rate = mean(x), n = length(x)))
+carrier_sum24 <- aggregate(DEP_DEL15 ~ OP_UNIQUE_CARRIER, data = dep24_clean,
+                           function(x) c(rate = mean(x), n = length(x)))
+
+carrier_sum23 <- data.frame(
+  OP_UNIQUE_CARRIER = carrier_sum23$OP_UNIQUE_CARRIER,
+  rate = carrier_sum23$DEP_DEL15[, "rate"],
+  n = carrier_sum23$DEP_DEL15[, "n"]
+)
+
+carrier_sum24 <- data.frame(
+  OP_UNIQUE_CARRIER = carrier_sum24$OP_UNIQUE_CARRIER,
+  rate = carrier_sum24$DEP_DEL15[, "rate"],
+  n = carrier_sum24$DEP_DEL15[, "n"]
+)
+
+carrier_sum23[order(-carrier_sum23$n), ]
+carrier_sum24[order(-carrier_sum24$n), ]
+
+carrier_sum23_big <- subset(carrier_sum23, n >= 300)
+carrier_sum24_big <- subset(carrier_sum24, n >= 300)
+
+carrier_sum23_big[order(-carrier_sum23_big$rate), ]
+carrier_sum24_big[order(-carrier_sum24_big$rate), ]
+```
+
+For carrier-level EDA, we focused on carriers with at least 300 PIT departures in a year. This threshold was a heuristic for descriptive stability rather than an industry rule. Since delay rate is a sample proportion, small carriers can show highly volatile rates due to limited sample size; with n >= 300, the sampling uncertainty for delay rates in our observed range is only about 4 to 5 percentage points at the 95 percent level, making cross-carrier comparisons more interpretable.
+
+## Plot carrier
+```{r plotcarrier}
+merged_carriers <- merge(
+  carrier_sum23_big[, c("OP_UNIQUE_CARRIER", "rate")],
+  carrier_sum24_big[, c("OP_UNIQUE_CARRIER", "rate")],
+  by = "OP_UNIQUE_CARRIER",
+  all = TRUE,
+  suffixes = c("_23", "_24")
+)
+
+y_lim_carrier <- range(c(merged_carriers$rate_23, merged_carriers$rate_24), na.rm = TRUE)
+y_lim_carrier[1] <- y_lim_carrier[1] * 0.95
+y_lim_carrier[2] <- y_lim_carrier[2] * 1.15
+
+plot(
+  merged_carriers$rate_23,
+  xaxt = "n",
+  xlab = "Carrier",
+  ylab = "Delay Rate",
+  main = "Carrier Delay Rate: 2023 vs 2024",
+  col = "#4C72B0",
+  pch = 19,
+  cex = 1.2,
+  ylim = y_lim_carrier,
+  bty = "l"
+)
+
+segments(
+  x0 = seq_len(nrow(merged_carriers)),
+  y0 = merged_carriers$rate_23,
+  x1 = seq_len(nrow(merged_carriers)),
+  y1 = merged_carriers$rate_24,
+  col = "gray80",
+  lwd = 1.5,
+  lty = 2
+)
+
+points(merged_carriers$rate_23, col = "#4C72B0", pch = 19, cex = 1.2)
+points(merged_carriers$rate_24, col = "#DD8452", pch = 19, cex = 1.2)
+
+axis(
+  1,
+  at = seq_len(nrow(merged_carriers)),
+  labels = merged_carriers$OP_UNIQUE_CARRIER,
+  las = 2,
+  cex.axis = 0.8
+)
+
+legend(
+  "topright",
+  legend = c("2023", "2024"),
+  col = c("#4C72B0", "#DD8452"),
+  pch = 19,
+  pt.cex = 1.2,
+  bty = "n"
+)
+```
+
+## Finally Destination
+```{r destination}
+dest_sum23 <- aggregate(DEP_DEL15 ~ DEST, data = dep23_clean,
+                        function(x) c(rate = mean(x), n = length(x)))
+dest_sum24 <- aggregate(DEP_DEL15 ~ DEST, data = dep24_clean,
+                        function(x) c(rate = mean(x), n = length(x)))
+
+dest_sum23 <- data.frame(
+  DEST = dest_sum23$DEST,
+  rate = dest_sum23$DEP_DEL15[, "rate"],
+  n = dest_sum23$DEP_DEL15[, "n"]
+)
+
+dest_sum24 <- data.frame(
+  DEST = dest_sum24$DEST,
+  rate = dest_sum24$DEP_DEL15[, "rate"],
+  n = dest_sum24$DEP_DEL15[, "n"]
+)
+
+dest_sum23_big <- subset(dest_sum23, n >= 300)
+dest_sum24_big <- subset(dest_sum24, n >= 300)
+
+dest_sum23_big[order(-dest_sum23_big$rate), ]
+dest_sum24_big[order(-dest_sum24_big$rate), ]
+```
+
+```{r destiplot}
+merged_dest <- merge(
+  dest_sum23_big[, c("DEST", "rate")],
+  dest_sum24_big[, c("DEST", "rate")],
+  by = "DEST",
+  all = TRUE,
+  suffixes = c("_23", "_24")
+)
+
+merged_dest <- merged_dest[order(-merged_dest$rate_23, na.last = TRUE), ]
+
+y_lim_dest <- range(c(merged_dest$rate_23, merged_dest$rate_24), na.rm = TRUE)
+y_lim_dest[1] <- y_lim_dest[1] * 0.95
+y_lim_dest[2] <- y_lim_dest[2] * 1.15
+
+plot(
+  merged_dest$rate_23,
+  xaxt = "n",
+  xlab = "Destination",
+  ylab = "Delay Rate",
+  main = "Destination Delay Rate: 2023 vs 2024",
+  col = "#4C72B0",
+  pch = 19,
+  cex = 1.2,
+  ylim = y_lim_dest,
+  bty = "l"
+)
+
+segments(
+  x0 = seq_len(nrow(merged_dest)),
+  y0 = merged_dest$rate_23,
+  x1 = seq_len(nrow(merged_dest)),
+  y1 = merged_dest$rate_24,
+  col = "gray80",
+  lwd = 1.5,
+  lty = 2
+)
+
+points(merged_dest$rate_23, col = "#4C72B0", pch = 19, cex = 1.2)
+points(merged_dest$rate_24, col = "#DD8452", pch = 19, cex = 1.2)
+
+axis(
+  1,
+  at = seq_len(nrow(merged_dest)),
+  labels = merged_dest$DEST,
+  las = 2,
+  cex.axis = 0.6
+)
+
+legend(
+  "topright",
+  legend = c("2023", "2024"),
+  col = c("#4C72B0", "#DD8452"),
+  pch = 19,
+  pt.cex = 1.2,
+  bty = "n"
+)
+
+```
+
+## build a baseline modeling dataset
+```{r baseline}
+model23 <- dep23_clean[, c(
+  "DEP_DEL15",
+  "MONTH",
+  "DAY_OF_WEEK",
+  "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER",
+  "DEST",
+  "DISTANCE"
+)]
+
+model24 <- dep24_clean[, c(
+  "DEP_DEL15",
+  "MONTH",
+  "DAY_OF_WEEK",
+  "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER",
+  "DEST",
+  "DISTANCE"
+)]
+
+colSums(is.na(model23))
+colSums(is.na(model24))
+```
+
+
+## Check unparallel
+```{r unparallel}
+setdiff(sort(unique(model24$OP_UNIQUE_CARRIER)),
+        sort(unique(model23$OP_UNIQUE_CARRIER)))
+
+setdiff(sort(unique(model24$DEST)),
+        sort(unique(model23$DEST)))
+```
+
+## Fix unparallel
+```{r fixunparallel}
+# Keep only destinations with at least 300 flights in 2023 training
+dest_keep <- names(table(model23$DEST)[table(model23$DEST) >= 300])
+
+model23$DEST_GRP <- ifelse(model23$DEST %in% dest_keep, model23$DEST, "OTHER")
+model24$DEST_GRP <- ifelse(model24$DEST %in% dest_keep, model24$DEST, "OTHER")
+
+
+table(model23$DEST_GRP == "OTHER")
+table(model24$DEST_GRP == "OTHER")
+
+setdiff(sort(unique(model24$DEST_GRP)),
+        sort(unique(model23$DEST_GRP)))
+```
+
+## Run the baseline model
+```{r logit}
+base23 <- model23[, c("DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+                      "OP_UNIQUE_CARRIER", "DEST_GRP", "DISTANCE")]
+
+base24 <- model24[, c("DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+                      "OP_UNIQUE_CARRIER", "DEST_GRP", "DISTANCE")]
+
+base23$MONTH <- factor(base23$MONTH)
+base24$MONTH <- factor(base24$MONTH, levels = levels(base23$MONTH))
+
+base23$DAY_OF_WEEK <- factor(base23$DAY_OF_WEEK)
+base24$DAY_OF_WEEK <- factor(base24$DAY_OF_WEEK, levels = levels(base23$DAY_OF_WEEK))
+
+base23$CRS_DEP_HOUR <- factor(base23$CRS_DEP_HOUR)
+base24$CRS_DEP_HOUR <- factor(base24$CRS_DEP_HOUR, levels = levels(base23$CRS_DEP_HOUR))
+
+base23$OP_UNIQUE_CARRIER <- factor(base23$OP_UNIQUE_CARRIER)
+base24$OP_UNIQUE_CARRIER <- factor(base24$OP_UNIQUE_CARRIER,
+                                   levels = levels(base23$OP_UNIQUE_CARRIER))
+
+base23$DEST_GRP <- factor(base23$DEST_GRP)
+base24$DEST_GRP <- factor(base24$DEST_GRP, levels = levels(base23$DEST_GRP))
+
+fit_glm1 <- glm(
+  DEP_DEL15 ~ MONTH + DAY_OF_WEEK + CRS_DEP_HOUR +
+    OP_UNIQUE_CARRIER + DEST_GRP + DISTANCE,
+  data = base23,
+  family = binomial()
+)
+
+summary(fit_glm1)
+```
+
+
+In the initial baseline logistic regression, including both destination and distance created redundancy because distance is largely route-specific for flights departing from PIT. Since destination already captures route identity, distance contributed little additional independent information, and one coefficient became non-estimable due to singularity.
+
+We used departures from PIT in 2023 as the training set and departures from PIT in 2024 as the validation set. We chose a temporal split instead of a random split because the project is a forecasting-style prediction problem, and a year-based holdout better reflects the practical task of predicting future flights from past data. After selecting a final model, we would refit on the combined 2023 to 2024 labeled data before generating predictions for 2025.
+
+## Refit the model without distance
+```{r logit2}
+fit_glm2 <- glm(
+  DEP_DEL15 ~ MONTH + DAY_OF_WEEK + CRS_DEP_HOUR +
+    OP_UNIQUE_CARRIER + DEST_GRP,
+  data = base23,
+  family = binomial()
+)
+
+summary(fit_glm2)
+
+pred_glm2 <- predict(fit_glm2, newdata = base24, type = "response")
+
+sum(is.na(pred_glm2))
+range(pred_glm2)
+
+library(pROC)
+
+auc_glm2 <- roc(base24$DEP_DEL15, pred_glm2)$auc
+auc_glm2
+```
+
+We used PIT departures from 2023 as the training set and PIT departures from 2024 as the validation set. We chose a temporal split rather than a random split because the goal is to predict future flights from past data, and the project instructions explicitly call for a training/validation workflow with AUC-based evaluation.
+
+Our initial logistic-regression baseline using calendar, scheduled departure time, carrier, and grouped destination variables achieved a validation AUC of 0.7192 on 2024 data. However, the model remained rank-deficient, indicating that some categorical predictors were redundant in the training design matrix, likely due to near-deterministic overlap between certain carriers and routes.
+
+## Check redundancy
+```{r redundancy}
+table(base23$DEST_GRP, base23$OP_UNIQUE_CARRIER)
+table(base23$DEST_GRP == "SEA", base23$OP_UNIQUE_CARRIER == "AS")
+```
+
+We found one exact redundancy in the training data: all Pittsburgh to Seattle flights in 2023 were operated by Alaska Airlines, and Alaska Airlines only appeared on that route. This created perfect collinearity between the destination indicator for SEA and the carrier indicator for AS, so we merged SEA into the broader “OTHER” destination category to obtain an estimable baseline model
+
+## Fix redundancy
+```{r fixre}
+model23$DEST_GRP[model23$DEST_GRP == "SEA"] <- "OTHER"
+model24$DEST_GRP[model24$DEST_GRP == "SEA"] <- "OTHER"
+
+base23 <- model23[, c("DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+                      "OP_UNIQUE_CARRIER", "DEST_GRP")]
+
+base24 <- model24[, c("DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+                      "OP_UNIQUE_CARRIER", "DEST_GRP")]
+
+base23$MONTH <- factor(base23$MONTH)
+base24$MONTH <- factor(base24$MONTH, levels = levels(base23$MONTH))
+
+base23$DAY_OF_WEEK <- factor(base23$DAY_OF_WEEK)
+base24$DAY_OF_WEEK <- factor(base24$DAY_OF_WEEK, levels = levels(base23$DAY_OF_WEEK))
+
+base23$CRS_DEP_HOUR <- factor(base23$CRS_DEP_HOUR)
+base24$CRS_DEP_HOUR <- factor(base24$CRS_DEP_HOUR, levels = levels(base23$CRS_DEP_HOUR))
+
+base23$OP_UNIQUE_CARRIER <- factor(base23$OP_UNIQUE_CARRIER)
+base24$OP_UNIQUE_CARRIER <- factor(base24$OP_UNIQUE_CARRIER,
+                                   levels = levels(base23$OP_UNIQUE_CARRIER))
+
+base23$DEST_GRP <- factor(base23$DEST_GRP)
+base24$DEST_GRP <- factor(base24$DEST_GRP, levels = levels(base23$DEST_GRP))
+
+fit_glm3 <- glm(
+  DEP_DEL15 ~ MONTH + DAY_OF_WEEK + CRS_DEP_HOUR +
+    OP_UNIQUE_CARRIER + DEST_GRP,
+  data = base23,
+  family = binomial()
+)
+
+pred_glm3 <- predict(fit_glm3, newdata = base24, type = "response")
+
+sum(is.na(pred_glm3))
+
+auc_glm3 <- roc(base24$DEP_DEL15, pred_glm3)$auc
+auc_glm3
+```
+
+Our cleaned baseline logistic regression used month, day of week, scheduled departure hour, carrier, and grouped destination as predictors. After resolving one exact collinearity issue between Alaska Airlines and the Seattle route, the model produced stable predictions with no missing fitted probabilities on the validation set and achieved an AUC of 0.7192.
+
+We began with a restricted predictor set rather than all raw columns because the project requires pre-departure prediction, and many original variables are either post-departure outcomes or nearly equivalent to the target. We therefore started with a leakage-safe baseline using calendar, schedule, carrier, and route information, then planned to extend it with operational features based on earlier flights that day.
+
+# Supervised analysis
+## Feature engineering
+For each PIT departure, we will create:
+
+pit_prev_n: number of earlier scheduled PIT departures on the same date
+pit_prev_delayed: number of those earlier PIT departures with DEP_DEL15 = 1
+pit_prev_delay_rate: earlier same day PIT delay rate
+
+and
+
+carrier_prev_n: number of earlier scheduled departures for the same carrier on the same date
+carrier_prev_delayed: number of those earlier same carrier departures with DEP_DEL15 = 1
+carrier_prev_delay_rate: earlier same day same carrier delay rate
+
+## function to add the new features
+```{r functionnewfeature}
+library(tidyverse)
+add_ops_features <- function(df) {
+  df2 <- df %>%
+    mutate(row_id = seq_len(n()))
+  
+  # PIT-wide earlier same-day features
+  pit_by_time <- df2 %>%
+    group_by(FL_DATE, CRS_DEP_TIME) %>%
+    summarise(
+      n_time = n(),
+      delayed_time = sum(DEP_DEL15),
+      .groups = "drop"
+    ) %>%
+    arrange(FL_DATE, CRS_DEP_TIME) %>%
+    group_by(FL_DATE) %>%
+    mutate(
+      pit_prev_n = lag(cumsum(n_time), default = 0),
+      pit_prev_delayed = lag(cumsum(delayed_time), default = 0),
+      pit_prev_delay_rate = ifelse(pit_prev_n > 0,
+                                   pit_prev_delayed / pit_prev_n, 0)
+    ) %>%
+    ungroup() %>%
+    select(FL_DATE, CRS_DEP_TIME,
+           pit_prev_n, pit_prev_delayed, pit_prev_delay_rate)
+  
+  # Same-carrier earlier same-day features
+  carrier_by_time <- df2 %>%
+    group_by(FL_DATE, OP_UNIQUE_CARRIER, CRS_DEP_TIME) %>%
+    summarise(
+      n_time = n(),
+      delayed_time = sum(DEP_DEL15),
+      .groups = "drop"
+    ) %>%
+    arrange(FL_DATE, OP_UNIQUE_CARRIER, CRS_DEP_TIME) %>%
+    group_by(FL_DATE, OP_UNIQUE_CARRIER) %>%
+    mutate(
+      carrier_prev_n = lag(cumsum(n_time), default = 0),
+      carrier_prev_delayed = lag(cumsum(delayed_time), default = 0),
+      carrier_prev_delay_rate = ifelse(carrier_prev_n > 0,
+                                       carrier_prev_delayed / carrier_prev_n, 0)
+    ) %>%
+    ungroup() %>%
+    select(FL_DATE, OP_UNIQUE_CARRIER, CRS_DEP_TIME,
+           carrier_prev_n, carrier_prev_delayed, carrier_prev_delay_rate)
+  
+  df2 %>%
+    left_join(pit_by_time,
+              by = c("FL_DATE", "CRS_DEP_TIME")) %>%
+    left_join(carrier_by_time,
+              by = c("FL_DATE", "OP_UNIQUE_CARRIER", "CRS_DEP_TIME")) %>%
+    arrange(row_id) %>%
+    select(-row_id)
+}
+```
+
+## Apply to 2023 and 2024 departures & quick sanity check
+```{r applyfunction}
+dep23_fe <- add_ops_features(dep23_clean)
+dep24_fe <- add_ops_features(dep24_clean)
+
+dep23_fe %>%
+  select(FL_DATE, CRS_DEP_TIME, OP_UNIQUE_CARRIER, DEP_DEL15,
+         pit_prev_n, pit_prev_delayed, pit_prev_delay_rate,
+         carrier_prev_n, carrier_prev_delayed, carrier_prev_delay_rate) %>%
+  head(10)
+
+
+colSums(is.na(dep23_fe[, c("pit_prev_n", "pit_prev_delayed", "pit_prev_delay_rate",
+                           "carrier_prev_n", "carrier_prev_delayed", "carrier_prev_delay_rate")]))
+
+colSums(is.na(dep24_fe[, c("pit_prev_n", "pit_prev_delayed", "pit_prev_delay_rate",
+                           "carrier_prev_n", "carrier_prev_delayed", "carrier_prev_delay_rate")]))
+
+
+```
+
+## Rebuild grouped destination on the feature-engineered data
+```{r rebuilddata}
+dest_keep <- names(table(dep23_fe$DEST)[table(dep23_fe$DEST) >= 300])
+
+dep23_fe$DEST_GRP <- ifelse(dep23_fe$DEST %in% dest_keep, dep23_fe$DEST, "OTHER")
+dep24_fe$DEST_GRP <- ifelse(dep24_fe$DEST %in% dest_keep, dep24_fe$DEST, "OTHER")
+
+dep23_fe$DEST_GRP[dep23_fe$DEST_GRP == "SEA"] <- "OTHER"
+dep24_fe$DEST_GRP[dep24_fe$DEST_GRP == "SEA"] <- "OTHER"
+
+enh23 <- dep23_fe[, c(
+  "DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER", "DEST_GRP",
+  "pit_prev_n", "pit_prev_delay_rate",
+  "carrier_prev_n", "carrier_prev_delay_rate"
+)]
+
+enh24 <- dep24_fe[, c(
+  "DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER", "DEST_GRP",
+  "pit_prev_n", "pit_prev_delay_rate",
+  "carrier_prev_n", "carrier_prev_delay_rate"
+)]
+```
+
+## Create arrival-based propagation helper
+```{r arrival}
+arr23_clean <- subset(arr23, CANCELLED == 0 & !is.na(ARR_TIME) & !is.na(ARR_DEL15))
+arr24_clean <- subset(arr24, CANCELLED == 0 & !is.na(ARR_TIME) & !is.na(ARR_DEL15))
+
+hhmm_to_min <- function(x) {
+  x <- as.integer(x)
+  (x %/% 100) * 60 + (x %% 100)
+}
+
+add_arrival_features <- function(dep_df, arr_df) {
+  dep_df$dep_sched_min <- hhmm_to_min(dep_df$CRS_DEP_TIME)
+  arr_df$arr_actual_min <- hhmm_to_min(arr_df$ARR_TIME)
+  
+  # PIT-wide earlier-arrival features
+  arr_overall <- aggregate(
+    cbind(n_arr = rep(1, nrow(arr_df)), delayed_arr = arr_df$ARR_DEL15),
+    by = list(FL_DATE = arr_df$FL_DATE, arr_actual_min = arr_df$arr_actual_min),
+    FUN = sum
+  )
+  arr_overall <- arr_overall[order(arr_overall$FL_DATE, arr_overall$arr_actual_min), ]
+  
+  dep_df$arr_prev_n <- 0
+  dep_df$arr_prev_delayed <- 0
+  dep_df$arr_prev_delay_rate <- 0
+  
+  split_arr_overall <- split(arr_overall, arr_overall$FL_DATE)
+  split_dep_date <- split(seq_len(nrow(dep_df)), dep_df$FL_DATE)
+  
+  for (d in intersect(names(split_dep_date), names(split_arr_overall))) {
+    arr_d <- split_arr_overall[[d]]
+    dep_idx <- split_dep_date[[d]]
+    
+    cum_n <- cumsum(arr_d$n_arr)
+    cum_del <- cumsum(arr_d$delayed_arr)
+    pos <- findInterval(dep_df$dep_sched_min[dep_idx] - 1e-8, arr_d$arr_actual_min)
+    
+    dep_df$arr_prev_n[dep_idx] <- ifelse(pos > 0, cum_n[pmax(pos, 1)], 0)
+    dep_df$arr_prev_delayed[dep_idx] <- ifelse(pos > 0, cum_del[pmax(pos, 1)], 0)
+  }
+  
+  dep_df$arr_prev_delay_rate <- ifelse(
+    dep_df$arr_prev_n > 0,
+    dep_df$arr_prev_delayed / dep_df$arr_prev_n,
+    0
+  )
+  
+  # Same-carrier earlier-arrival features
+  arr_carrier <- aggregate(
+    cbind(n_arr = rep(1, nrow(arr_df)), delayed_arr = arr_df$ARR_DEL15),
+    by = list(
+      FL_DATE = arr_df$FL_DATE,
+      OP_UNIQUE_CARRIER = arr_df$OP_UNIQUE_CARRIER,
+      arr_actual_min = arr_df$arr_actual_min
+    ),
+    FUN = sum
+  )
+  arr_carrier <- arr_carrier[order(arr_carrier$FL_DATE,
+                                   arr_carrier$OP_UNIQUE_CARRIER,
+                                   arr_carrier$arr_actual_min), ]
+  
+  dep_df$arr_carrier_prev_n <- 0
+  dep_df$arr_carrier_prev_delayed <- 0
+  dep_df$arr_carrier_prev_delay_rate <- 0
+  
+  split_arr_carrier <- split(
+    arr_carrier,
+    interaction(arr_carrier$FL_DATE, arr_carrier$OP_UNIQUE_CARRIER, drop = TRUE)
+  )
+  split_dep_carrier <- split(
+    seq_len(nrow(dep_df)),
+    interaction(dep_df$FL_DATE, dep_df$OP_UNIQUE_CARRIER, drop = TRUE)
+  )
+  
+  for (key in intersect(names(split_dep_carrier), names(split_arr_carrier))) {
+    arr_k <- split_arr_carrier[[key]]
+    dep_idx <- split_dep_carrier[[key]]
+    
+    cum_n <- cumsum(arr_k$n_arr)
+    cum_del <- cumsum(arr_k$delayed_arr)
+    pos <- findInterval(dep_df$dep_sched_min[dep_idx] - 1e-8, arr_k$arr_actual_min)
+    
+    dep_df$arr_carrier_prev_n[dep_idx] <- ifelse(pos > 0, cum_n[pmax(pos, 1)], 0)
+    dep_df$arr_carrier_prev_delayed[dep_idx] <- ifelse(pos > 0, cum_del[pmax(pos, 1)], 0)
+  }
+  
+  dep_df$arr_carrier_prev_delay_rate <- ifelse(
+    dep_df$arr_carrier_prev_n > 0,
+    dep_df$arr_carrier_prev_delayed / dep_df$arr_carrier_prev_n,
+    0
+  )
+  
+  dep_df
+}
+
+data.frame(
+  dataset = c("arr23_clean", "arr24_clean"),
+  n = c(nrow(arr23_clean), nrow(arr24_clean))
+)
+```
+
+## Create same-tail turnaround helper
+```{r sametail}
+add_tail_features <- function(dep_df, arr_df) {
+  dep_df$dep_sched_min <- hhmm_to_min(dep_df$CRS_DEP_TIME)
+  arr_df$arr_actual_min <- hhmm_to_min(arr_df$ARR_TIME)
+  
+  # Keep only rows with a usable tail number
+  dep_df$TAIL_NUM <- as.character(dep_df$TAIL_NUM)
+  arr_df$TAIL_NUM <- as.character(arr_df$TAIL_NUM)
+  
+  dep_df$tail_prev_arr_del15 <- 0
+  dep_df$tail_prev_arr_delay <- 0
+  dep_df$tail_turn_time_min <- NA_real_
+  dep_df$tail_prev_arr_exists <- 0
+  
+  # Split by (date, tail)
+  dep_split <- split(
+    seq_len(nrow(dep_df)),
+    interaction(dep_df$FL_DATE, dep_df$TAIL_NUM, drop = TRUE)
+  )
+  
+  arr_split <- split(
+    arr_df,
+    interaction(arr_df$FL_DATE, arr_df$TAIL_NUM, drop = TRUE)
+  )
+  
+  common_keys <- intersect(names(dep_split), names(arr_split))
+  
+  for (key in common_keys) {
+    dep_idx <- dep_split[[key]]
+    arr_k <- arr_split[[key]]
+    
+    arr_k <- arr_k[order(arr_k$arr_actual_min), ]
+    
+    pos <- findInterval(dep_df$dep_sched_min[dep_idx] - 1e-8, arr_k$arr_actual_min)
+    has_prev <- pos > 0
+    
+    if (any(has_prev)) {
+      matched_rows <- pos[has_prev]
+      
+      dep_df$tail_prev_arr_exists[dep_idx[has_prev]] <- 1
+      dep_df$tail_prev_arr_del15[dep_idx[has_prev]] <- arr_k$ARR_DEL15[matched_rows]
+      
+      # Use ARR_DELAY if available; otherwise fallback to 0
+      arr_delay_vals <- if ("ARR_DELAY" %in% names(arr_k)) arr_k$ARR_DELAY else rep(0, nrow(arr_k))
+      arr_delay_vals[is.na(arr_delay_vals)] <- 0
+      
+      dep_df$tail_prev_arr_delay[dep_idx[has_prev]] <- arr_delay_vals[matched_rows]
+      dep_df$tail_turn_time_min[dep_idx[has_prev]] <- 
+        dep_df$dep_sched_min[dep_idx[has_prev]] - arr_k$arr_actual_min[matched_rows]
+    }
+  }
+  
+  dep_df$tail_turn_time_min[is.na(dep_df$tail_turn_time_min)] <- -1
+  
+  dep_df
+}
+```
+
+
+
+## Apply arrival-based propagation features to departures
+```{r arrivalfeature}
+dep23_fe <- add_arrival_features(dep23_fe, arr23_clean)
+dep24_fe <- add_arrival_features(dep24_fe, arr24_clean)
+
+colSums(is.na(dep23_fe[, c(
+  "arr_prev_n", "arr_prev_delayed", "arr_prev_delay_rate",
+  "arr_carrier_prev_n", "arr_carrier_prev_delayed", "arr_carrier_prev_delay_rate"
+)]))
+
+colSums(is.na(dep24_fe[, c(
+  "arr_prev_n", "arr_prev_delayed", "arr_prev_delay_rate",
+  "arr_carrier_prev_n", "arr_carrier_prev_delayed", "arr_carrier_prev_delay_rate"
+)]))
+
+dep23_fe[, c(
+  "FL_DATE", "CRS_DEP_TIME", "OP_UNIQUE_CARRIER",
+  "arr_prev_n", "arr_prev_delayed", "arr_prev_delay_rate",
+  "arr_carrier_prev_n", "arr_carrier_prev_delayed", "arr_carrier_prev_delay_rate"
+)][1:10, ]
+
+```
+
+## Apply same-tail turnaround features to departures
+```{r sametailfea}
+dep23_fe <- add_tail_features(dep23_fe, arr23_clean)
+dep24_fe <- add_tail_features(dep24_fe, arr24_clean)
+
+colSums(is.na(dep23_fe[, c(
+  "tail_prev_arr_exists",
+  "tail_prev_arr_del15",
+  "tail_prev_arr_delay",
+  "tail_turn_time_min"
+)]))
+
+colSums(is.na(dep24_fe[, c(
+  "tail_prev_arr_exists",
+  "tail_prev_arr_del15",
+  "tail_prev_arr_delay",
+  "tail_turn_time_min"
+)]))
+
+dep23_fe[, c(
+  "FL_DATE", "CRS_DEP_TIME", "TAIL_NUM", "OP_UNIQUE_CARRIER",
+  "tail_prev_arr_exists", "tail_prev_arr_del15",
+  "tail_prev_arr_delay", "tail_turn_time_min"
+)][1:10, ]
+```
+## Add previous-day same-tail carryover features
+```{r prevd}
+add_prevday_tail_features <- function(dep_df, arr_df) {
+  dep_df$TAIL_NUM <- as.character(dep_df$TAIL_NUM)
+  arr_df$TAIL_NUM <- as.character(arr_df$TAIL_NUM)
+  
+  dep_date <- as.Date(as.POSIXct(dep_df$FL_DATE, format = "%m/%d/%Y %I:%M:%S %p"))
+  arr_date <- as.Date(as.POSIXct(arr_df$FL_DATE, format = "%m/%d/%Y %I:%M:%S %p"))
+  
+  dep_sched_min <- hhmm_to_min(dep_df$CRS_DEP_TIME)
+  arr_actual_min <- hhmm_to_min(arr_df$ARR_TIME)
+  
+  dep_sched_dt <- as.POSIXct(dep_date) + dep_sched_min * 60
+  arr_actual_dt <- as.POSIXct(arr_date) + arr_actual_min * 60
+  
+  arr_delay_vals <- if ("ARR_DELAY" %in% names(arr_df)) arr_df$ARR_DELAY else rep(0, nrow(arr_df))
+  arr_delay_vals[is.na(arr_delay_vals)] <- 0
+  
+  arr_last_prevday <- data.frame(
+    TAIL_NUM = arr_df$TAIL_NUM,
+    arr_date = arr_date,
+    ARR_DEL15 = arr_df$ARR_DEL15,
+    ARR_DELAY = arr_delay_vals,
+    arr_actual_dt = arr_actual_dt
+  )
+  
+  arr_last_prevday <- arr_last_prevday[
+    !is.na(arr_last_prevday$TAIL_NUM) & arr_last_prevday$TAIL_NUM != "",
+  ]
+  
+  arr_last_prevday <- arr_last_prevday[
+    order(arr_last_prevday$TAIL_NUM, arr_last_prevday$arr_date, arr_last_prevday$arr_actual_dt),
+  ]
+  
+  arr_last_prevday <- arr_last_prevday[
+    !duplicated(paste(arr_last_prevday$TAIL_NUM, arr_last_prevday$arr_date), fromLast = TRUE),
+  ]
+  
+  dep_prev_date <- dep_date - 1
+  
+  key_arr <- paste(arr_last_prevday$TAIL_NUM, arr_last_prevday$arr_date)
+  key_dep <- paste(dep_df$TAIL_NUM, dep_prev_date)
+  
+  m <- match(key_dep, key_arr)
+  
+  dep_df$tail_prevday_arr_exists <- as.integer(!is.na(m))
+  dep_df$tail_prevday_arr_del15 <- 0
+  dep_df$tail_prevday_arr_delay <- 0
+  dep_df$tail_prevday_turn_time_min <- -1
+  
+  has_match <- !is.na(m)
+  
+  dep_df$tail_prevday_arr_del15[has_match] <- arr_last_prevday$ARR_DEL15[m[has_match]]
+  dep_df$tail_prevday_arr_delay[has_match] <- arr_last_prevday$ARR_DELAY[m[has_match]]
+  dep_df$tail_prevday_turn_time_min[has_match] <- as.numeric(
+    difftime(dep_sched_dt[has_match], arr_last_prevday$arr_actual_dt[m[has_match]], units = "mins")
+  )
+  
+  dep_df
+}
+
+dep23_fe <- add_prevday_tail_features(dep23_fe, arr23_clean)
+dep24_fe <- add_prevday_tail_features(dep24_fe, arr24_clean)
+
+colSums(is.na(dep23_fe[, c(
+  "tail_prevday_arr_exists",
+  "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay",
+  "tail_prevday_turn_time_min"
+)]))
+
+colSums(is.na(dep24_fe[, c(
+  "tail_prevday_arr_exists",
+  "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay",
+  "tail_prevday_turn_time_min"
+)]))
+
+dep23_fe[, c(
+  "FL_DATE", "CRS_DEP_TIME", "TAIL_NUM",
+  "tail_prevday_arr_exists", "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay", "tail_prevday_turn_time_min"
+)][1:10, ]
+
+table(dep23_fe$tail_prevday_arr_exists)
+table(dep24_fe$tail_prevday_arr_exists)
+
+mean(dep23_fe$tail_prevday_arr_exists)
+mean(dep24_fe$tail_prevday_arr_exists)
+
+dep23_fe[dep23_fe$tail_prevday_arr_exists == 1, c(
+  "FL_DATE", "CRS_DEP_TIME", "TAIL_NUM",
+  "tail_prevday_arr_exists", "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay", "tail_prevday_turn_time_min"
+)][1:10, ]
+```
+
+## Rebuild enh23 and enh24 with arrival-based features
+```{r enhhis}
+enh23 <- dep23_fe[, c(
+  "DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER", "DEST_GRP",
+  "pit_prev_n", "pit_prev_delay_rate",
+  "carrier_prev_n", "carrier_prev_delay_rate",
+  "arr_prev_n", "arr_prev_delay_rate",
+  "arr_carrier_prev_n", "arr_carrier_prev_delay_rate",
+  "tail_prev_arr_exists", "tail_prev_arr_del15",
+  "tail_prev_arr_delay", "tail_turn_time_min",
+  "tail_prevday_arr_exists", "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay", "tail_prevday_turn_time_min"
+)]
+
+enh24 <- dep24_fe[, c(
+  "DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER", "DEST_GRP",
+  "pit_prev_n", "pit_prev_delay_rate",
+  "carrier_prev_n", "carrier_prev_delay_rate",
+  "arr_prev_n", "arr_prev_delay_rate",
+  "arr_carrier_prev_n", "arr_carrier_prev_delay_rate",
+  "tail_prev_arr_exists", "tail_prev_arr_del15",
+  "tail_prev_arr_delay", "tail_turn_time_min",
+  "tail_prevday_arr_exists", "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay", "tail_prevday_turn_time_min"
+)]
+
+colnames(enh23)
+colnames(enh24)
+```
+
+## Convert factors and create log-count features + Prediction
+```{r rebuildfeature}
+enh23$MONTH <- factor(enh23$MONTH)
+enh24$MONTH <- factor(enh24$MONTH, levels = levels(enh23$MONTH))
+
+enh23$DAY_OF_WEEK <- factor(enh23$DAY_OF_WEEK)
+enh24$DAY_OF_WEEK <- factor(enh24$DAY_OF_WEEK, levels = levels(enh23$DAY_OF_WEEK))
+
+enh23$CRS_DEP_HOUR <- factor(enh23$CRS_DEP_HOUR)
+enh24$CRS_DEP_HOUR <- factor(enh24$CRS_DEP_HOUR, levels = levels(enh23$CRS_DEP_HOUR))
+
+enh23$OP_UNIQUE_CARRIER <- factor(enh23$OP_UNIQUE_CARRIER)
+enh24$OP_UNIQUE_CARRIER <- factor(enh24$OP_UNIQUE_CARRIER,
+                                  levels = levels(enh23$OP_UNIQUE_CARRIER))
+
+enh23$DEST_GRP <- factor(enh23$DEST_GRP)
+enh24$DEST_GRP <- factor(enh24$DEST_GRP, levels = levels(enh23$DEST_GRP))
+
+enh23$log_pit_prev_n <- log1p(enh23$pit_prev_n)
+enh24$log_pit_prev_n <- log1p(enh24$pit_prev_n)
+
+enh23$log_carrier_prev_n <- log1p(enh23$carrier_prev_n)
+enh24$log_carrier_prev_n <- log1p(enh24$carrier_prev_n)
+
+enh23$log_arr_prev_n <- log1p(enh23$arr_prev_n)
+enh24$log_arr_prev_n <- log1p(enh24$arr_prev_n)
+
+enh23$log_arr_carrier_prev_n <- log1p(enh23$arr_carrier_prev_n)
+enh24$log_arr_carrier_prev_n <- log1p(enh24$arr_carrier_prev_n)
+
+enh23$tail_turn_under_60 <- as.integer(
+  enh23$tail_prev_arr_exists == 1 &
+    enh23$tail_turn_time_min >= 0 &
+    enh23$tail_turn_time_min <= 60
+)
+
+enh24$tail_turn_under_60 <- as.integer(
+  enh24$tail_prev_arr_exists == 1 &
+    enh24$tail_turn_time_min >= 0 &
+    enh24$tail_turn_time_min <= 60
+)
+
+enh23$tail_prevday_turn_under_600 <- as.integer(
+  enh23$tail_prevday_arr_exists == 1 &
+    enh23$tail_prevday_turn_time_min >= 0 &
+    enh23$tail_prevday_turn_time_min <= 600
+)
+
+enh24$tail_prevday_turn_under_600 <- as.integer(
+  enh24$tail_prevday_arr_exists == 1 &
+    enh24$tail_prevday_turn_time_min >= 0 &
+    enh24$tail_prevday_turn_time_min <= 600
+)
+
+enh23$tail_prev_arr_delay_cap <- pmin(pmax(enh23$tail_prev_arr_delay, -30), 180)
+enh24$tail_prev_arr_delay_cap <- pmin(pmax(enh24$tail_prev_arr_delay, -30), 180)
+
+enh23$tail_turn_time_min_cap <- pmin(pmax(enh23$tail_turn_time_min, 0), 600)
+enh24$tail_turn_time_min_cap <- pmin(pmax(enh24$tail_turn_time_min, 0), 600)
+
+enh23$tail_prevday_arr_delay_cap <- pmin(pmax(enh23$tail_prevday_arr_delay, -30), 180)
+enh24$tail_prevday_arr_delay_cap <- pmin(pmax(enh24$tail_prevday_arr_delay, -30), 180)
+
+enh23$tail_prevday_turn_time_min_cap <- pmin(pmax(enh23$tail_prevday_turn_time_min, 0), 1440)
+enh24$tail_prevday_turn_time_min_cap <- pmin(pmax(enh24$tail_prevday_turn_time_min, 0), 1440)
+
+fit_glm4 <- glm(
+  DEP_DEL15 ~ MONTH + DAY_OF_WEEK + CRS_DEP_HOUR +
+    OP_UNIQUE_CARRIER + DEST_GRP +
+    pit_prev_delay_rate + carrier_prev_delay_rate +
+    log_pit_prev_n + log_carrier_prev_n +
+    arr_prev_delay_rate + arr_carrier_prev_delay_rate +
+    log_arr_prev_n + log_arr_carrier_prev_n +
+    tail_prev_arr_exists + tail_prev_arr_del15 + tail_turn_under_60 +
+    tail_prevday_arr_exists + tail_prevday_arr_del15 + tail_prevday_turn_under_600 +
+    tail_prev_arr_delay_cap + tail_turn_time_min_cap +
+    tail_prevday_arr_delay_cap + tail_prevday_turn_time_min_cap,
+  data = enh23,
+  family = binomial()
+)
+
+pred_glm4 <- predict(fit_glm4, newdata = enh24, type = "response")
+
+sum(is.na(pred_glm4))
+range(pred_glm4)
+
+auc_glm4 <- roc(enh24$DEP_DEL15, pred_glm4)$auc
+auc_glm4
+
+```
+
+We next added same-day operational features to capture delay propagation. Specifically, for each PIT departure we computed the delay rate of earlier scheduled PIT departures that day and the delay rate of earlier departures by the same carrier that day, along with log-transformed counts of how many earlier flights were available. These features were designed to measure whether the airport or a specific airline was already experiencing operational disruption before the focal flight departed.
+
+Our feature engineering was guided by common ideas in public flight-delay prediction work, especially the use of schedule, carrier, and route information together with leakage-safe operational context, rather than by copying any specific public model.
+
+We began with logistic regression as an interpretable baseline. We then compared it with regularized logistic regression to stabilize estimation under many categorical and engineered predictors, and with XGBoost to capture nonlinear effects and interactions among schedule, route, carrier, and same-day operational features. As an optional ensemble benchmark, we also considered random forests via ranger, which directly support probability prediction in classification settings.
+
+## Build Regularized Logistic Model
+```{r glmnetbuild}
+glmnet23 <- enh23[, c(
+  "DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER", "DEST_GRP",
+  "pit_prev_delay_rate", "carrier_prev_delay_rate",
+  "log_pit_prev_n", "log_carrier_prev_n",
+  "arr_prev_delay_rate", "arr_carrier_prev_delay_rate",
+  "log_arr_prev_n", "log_arr_carrier_prev_n",
+  "tail_prev_arr_exists", "tail_prev_arr_del15", "tail_turn_under_60",
+  "tail_prevday_arr_exists", "tail_prevday_arr_del15", "tail_prevday_turn_under_600",
+  "tail_prev_arr_delay_cap", "tail_turn_time_min_cap",
+  "tail_prevday_arr_delay_cap", "tail_prevday_turn_time_min_cap"
+)]
+
+glmnet24 <- enh24[, c(
+  "DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER", "DEST_GRP",
+  "pit_prev_delay_rate", "carrier_prev_delay_rate",
+  "log_pit_prev_n", "log_carrier_prev_n",
+  "arr_prev_delay_rate", "arr_carrier_prev_delay_rate",
+  "log_arr_prev_n", "log_arr_carrier_prev_n",
+  "tail_prev_arr_exists", "tail_prev_arr_del15", "tail_turn_under_60",
+  "tail_prevday_arr_exists", "tail_prevday_arr_del15", "tail_prevday_turn_under_600",
+  "tail_prev_arr_delay_cap", "tail_turn_time_min_cap",
+  "tail_prevday_arr_delay_cap", "tail_prevday_turn_time_min_cap"
+)]
+
+x23 <- model.matrix(
+  DEP_DEL15 ~ MONTH + DAY_OF_WEEK + CRS_DEP_HOUR +
+    OP_UNIQUE_CARRIER + DEST_GRP +
+    pit_prev_delay_rate + carrier_prev_delay_rate +
+    log_pit_prev_n + log_carrier_prev_n +
+    arr_prev_delay_rate + arr_carrier_prev_delay_rate +
+    log_arr_prev_n + log_arr_carrier_prev_n +
+    tail_prev_arr_exists + tail_prev_arr_del15 + tail_turn_under_60 +
+    tail_prevday_arr_exists + tail_prevday_arr_del15 + tail_prevday_turn_under_600 +
+    tail_prev_arr_delay_cap + tail_turn_time_min_cap +
+    tail_prevday_arr_delay_cap + tail_prevday_turn_time_min_cap,
+  data = glmnet23
+)[, -1]
+
+x24 <- model.matrix(
+  DEP_DEL15 ~ MONTH + DAY_OF_WEEK + CRS_DEP_HOUR +
+    OP_UNIQUE_CARRIER + DEST_GRP +
+    pit_prev_delay_rate + carrier_prev_delay_rate +
+    log_pit_prev_n + log_carrier_prev_n +
+    arr_prev_delay_rate + arr_carrier_prev_delay_rate +
+    log_arr_prev_n + log_arr_carrier_prev_n +
+    tail_prev_arr_exists + tail_prev_arr_del15 + tail_turn_under_60 +
+    tail_prevday_arr_exists + tail_prevday_arr_del15 + tail_prevday_turn_under_600 +
+    tail_prev_arr_delay_cap + tail_turn_time_min_cap +
+    tail_prevday_arr_delay_cap + tail_prevday_turn_time_min_cap,
+  data = glmnet24
+)[, -1]
+
+y23 <- glmnet23$DEP_DEL15
+y24 <- glmnet24$DEP_DEL15
+```
+
+```{r glmnetlasso}
+library(glmnet)
+
+cv_lasso <- cv.glmnet(
+  x = x23,
+  y = y23,
+  family = "binomial",
+  alpha = 1,
+  type.measure = "auc"
+)
+
+cv_lasso$lambda.min
+cv_lasso$lambda.1se
+
+plot(cv_lasso)
+
+pred_lasso_min <- predict(cv_lasso, newx = x24, s = "lambda.min", type = "response")
+pred_lasso_1se <- predict(cv_lasso, newx = x24, s = "lambda.1se", type = "response")
+
+sum(is.na(pred_lasso_min))
+sum(is.na(pred_lasso_1se))
+
+auc_lasso_min <- roc(y24, as.numeric(pred_lasso_min))$auc
+auc_lasso_1se <- roc(y24, as.numeric(pred_lasso_1se))$auc
+
+auc_lasso_min
+auc_lasso_1se
+
+coef(cv_lasso, s = "lambda.min")
+coef(cv_lasso, s = "lambda.1se")
+```
+
+We compared the engineered logistic model with a regularized logistic regression using lasso penalty. The lasso model produced a validation AUC of 0.7436 at lambda.min, only slightly above the unpenalized engineered logistic benchmark, while the more regularized lambda.1se solution achieved 0.7424 with a substantially sparser coefficient vector. This suggests that the main performance gains came from feature engineering rather than from penalization alone.
+
+In the lasso model, the same-day operational features remained active after shrinkage, especially the airport-wide and carrier-specific prior delay-rate variables, reinforcing the idea that delay propagation earlier in the day is an important predictor of departure delay.
+
+We evaluated lasso before ridge because the expanded design matrix contained many categorical indicator variables, and lasso can both regularize and remove weak coefficients. Since lasso produced only a marginal improvement over the engineered logistic baseline, we next turned to XGBoost to test whether nonlinear effects and interactions could provide a more substantial gain.
+
+## Build XGBoost
+```{r xgboost}
+## XGBoost: cleaned version
+library(xgboost)
+
+dtrain <- xgb.DMatrix(data = x23, label = y23)
+dvalid <- xgb.DMatrix(data = x24, label = y24)
+
+params <- list(
+  objective = "binary:logistic",
+  eval_metric = "auc",
+  booster = "gbtree",
+  eta = 0.05,
+  max_depth = 6,
+  min_child_weight = 5,
+  subsample = 0.8,
+  colsample_bytree = 0.8
+)
+
+set.seed(123)
+
+xgb_fit1 <- xgb.train(
+  params = params,
+  data = dtrain,
+  nrounds = 2000,
+  evals = list(train = dtrain, valid = dvalid),
+  early_stopping_rounds = 50,
+  maximize = TRUE,
+  print_every_n = 50
+)
+
+pred_xgb1 <- predict(xgb_fit1, newdata = dvalid)
+
+sum(is.na(pred_xgb1))
+range(pred_xgb1)
+
+auc_xgb1 <- as.numeric(roc(y24, pred_xgb1, quiet = TRUE)$auc)
+auc_xgb1
+
+best_row <- xgb_fit1$evaluation_log[
+  which.max(xgb_fit1$evaluation_log$valid_auc),
+]
+best_row
+
+imp_xgb1 <- xgb.importance(model = xgb_fit1)
+head(imp_xgb1, 15)
+```
+
+We used XGBoost with a binary logistic objective and AUC evaluation metric because the target was binary and the project was scored by AUC. We chose a conservative initial parameter set rather than an aggressive tuning grid: a small learning rate (eta = 0.05), moderate tree depth (max_depth = 6), stricter split control (min_child_weight = 5), and row/column subsampling (subsample = 0.8, colsample_bytree = 0.8) to reduce overfitting. A large nrounds value was paired with early stopping so that the effective number of trees would be selected by validation performance rather than fixed in advance.
+
+## Check Tuned XGBoost
+```{r tunedxgb}
+tune_valid_idx <- enh23$MONTH %in% c(10, 11, 12)
+tune_train_idx <- !tune_valid_idx
+
+x23_train <- x23[tune_train_idx, ]
+y23_train <- y23[tune_train_idx]
+
+x23_valid <- x23[tune_valid_idx, ]
+y23_valid <- y23[tune_valid_idx]
+
+dtrain_23 <- xgb.DMatrix(data = x23_train, label = y23_train)
+dvalid_23 <- xgb.DMatrix(data = x23_valid, label = y23_valid)
+
+dtrain_full_23 <- xgb.DMatrix(data = x23, label = y23)
+dvalid_24 <- xgb.DMatrix(data = x24, label = y24)
+
+grid <- expand.grid(
+  eta = c(0.03, 0.05, 0.1),
+  max_depth = c(4, 6, 8),
+  min_child_weight = c(1, 5, 10),
+  subsample = c(0.8),
+  colsample_bytree = c(0.8)
+)
+```
+
+```{r tunedxgbperf}
+## Tune XGBoost: robust version
+results <- vector("list", nrow(grid))
+
+for (i in seq_len(nrow(grid))) {
+  params_i <- list(
+    objective = "binary:logistic",
+    eval_metric = "auc",
+    booster = "gbtree",
+    eta = grid$eta[i],
+    max_depth = grid$max_depth[i],
+    min_child_weight = grid$min_child_weight[i],
+    subsample = grid$subsample[i],
+    colsample_bytree = grid$colsample_bytree[i]
+  )
+  
+  fit_i <- xgb.train(
+    params = params_i,
+    data = dtrain_23,
+    nrounds = 2000,
+    evals = list(train = dtrain_23, valid = dvalid_23),
+    early_stopping_rounds = 50,
+    maximize = TRUE,
+    verbose = 0
+  )
+  
+  # Best iteration from model attributes
+  best_iter_i <- xgb.attr(fit_i, "best_iteration")
+  if (is.null(best_iter_i)) {
+    best_iter_i <- NA
+  } else {
+    best_iter_i <- as.integer(best_iter_i)
+  }
+  
+  # Validation AUC computed directly from predictions
+  pred_valid_i <- predict(fit_i, newdata = dvalid_23)
+  best_auc_i <- as.numeric(roc(y23_valid, pred_valid_i, quiet = TRUE)$auc)
+  
+  results[[i]] <- data.frame(
+    eta = grid$eta[i],
+    max_depth = grid$max_depth[i],
+    min_child_weight = grid$min_child_weight[i],
+    subsample = grid$subsample[i],
+    colsample_bytree = grid$colsample_bytree[i],
+    best_iter_23 = best_iter_i,
+    best_valid_auc_23 = best_auc_i
+  )
+}
+
+tune_results <- do.call(rbind, results)
+tune_results <- tune_results[order(-tune_results$best_valid_auc_23), ]
+tune_results
+```
+
+```{r tunedxgbresult}
+best_par <- tune_results[1, ]
+
+best_params <- list(
+  objective = "binary:logistic",
+  eval_metric = "auc",
+  booster = "gbtree",
+  eta = best_par$eta,
+  max_depth = best_par$max_depth,
+  min_child_weight = best_par$min_child_weight,
+  subsample = best_par$subsample,
+  colsample_bytree = best_par$colsample_bytree
+)
+
+xgb_best <- xgb.train(
+  params = best_params,
+  data = dtrain_full_23,
+  nrounds = best_par$best_iter_23,
+  verbose = 0
+)
+
+pred_xgb_best <- predict(xgb_best, newdata = dvalid_24)
+
+auc_xgb_tuned <- as.numeric(roc(y24, pred_xgb_best, quiet = TRUE)$auc)
+auc_xgb_tuned
+```
+
+```{r check2}
+top5 <- tune_results[1:5, ]
+
+xgb_2024_results <- vector("list", nrow(top5))
+
+for (i in seq_len(nrow(top5))) {
+  params_i <- list(
+    objective = "binary:logistic",
+    eval_metric = "auc",
+    booster = "gbtree",
+    eta = top5$eta[i],
+    max_depth = top5$max_depth[i],
+    min_child_weight = top5$min_child_weight[i],
+    subsample = top5$subsample[i],
+    colsample_bytree = top5$colsample_bytree[i]
+  )
+  
+  fit_i <- xgb.train(
+    params = params_i,
+    data = dtrain_full_23,
+    nrounds = top5$best_iter_23[i],
+    verbose = 0
+  )
+  
+  pred_i <- predict(fit_i, newdata = dvalid_24)
+  auc_i <- as.numeric(roc(y24, pred_i, quiet = TRUE)$auc)
+  
+  xgb_2024_results[[i]] <- data.frame(
+    eta = top5$eta[i],
+    max_depth = top5$max_depth[i],
+    min_child_weight = top5$min_child_weight[i],
+    subsample = top5$subsample[i],
+    colsample_bytree = top5$colsample_bytree[i],
+    nrounds = top5$best_iter_23[i],
+    auc_2024 = auc_i
+  )
+}
+
+xgb_2024_results <- do.call(rbind, xgb_2024_results)
+xgb_2024_results[order(-xgb_2024_results$auc_2024), ]
+```
+
+Hyperparameter tuning within 2023 produced a slightly lower 2024 AUC than the initial XGBoost run that used 2024 for early stopping. We interpret this as a more honest estimate of out of sample performance, since the tuned model preserved 2024 as a temporal validation set rather than using it during training. Even after this stricter tuning procedure, XGBoost still outperformed the linear baselines, though the gain was modest, suggesting that most of the predictive improvement came from feature engineering rather than aggressive model complexity.
+
+
+Performance gains were driven more by feature engineering than by switching among linear and tree-based models. The largest improvement came from adding same-day operational features, while lasso and XGBoost produced only incremental gains on top of that. This suggested that the next promising step was to enrich the feature set further using arrivals, aircraft-level propagation, and other pre-departure operational context permitted by the project.
+
+```{r modelcompare}
+model_compare <- data.frame(
+  Model = c(
+    "Baseline logistic",
+    "Engineered logistic",
+    "Lasso (lambda.min)",
+    "Lasso (lambda.1se)",
+    "XGBoost initial",
+    "XGBoost tuned"
+  ),
+  Validation_AUC = c(
+    as.numeric(auc_glm3),
+    as.numeric(auc_glm4),
+    as.numeric(auc_lasso_min),
+    as.numeric(auc_lasso_1se),
+    as.numeric(auc_xgb1),
+    as.numeric(auc_xgb_tuned)
+  )
+)
+
+model_compare[order(-model_compare$Validation_AUC), ]
+```
+
+The model comparison shows a clear pattern. Starting from the cleaned baseline logistic model, the largest performance gain came from adding the same-day operational features, which raised validation AUC substantially. Lasso improved only slightly beyond the engineered logistic model, suggesting that regularization helped with stability but did not materially change predictive power. XGBoost performed best overall, but its advantage over the engineered linear models was modest, which suggests that most of the improvement came from better feature design rather than from switching to a more complex algorithm.
+
+
+# Analysis of results
+```{r analysisofres}
+hour_analysis <- enh24[, c("CRS_DEP_HOUR", "DEP_DEL15")]
+hour_analysis$pred_xgb <- pred_xgb1
+
+hour_analysis$hour_block <- cut(
+  as.numeric(as.character(hour_analysis$CRS_DEP_HOUR)),
+  breaks = c(4, 8, 12, 16, 20, 24),
+  labels = c("Early morning (5-8)", "Late morning (9-12)",
+             "Afternoon (13-16)", "Evening (17-20)", "Late night (21-23)"),
+  right = TRUE
+)
+
+hour_results <- aggregate(
+  cbind(DEP_DEL15, pred_xgb) ~ hour_block,
+  data = hour_analysis,
+  function(x) c(mean = mean(x), n = length(x))
+)
+
+hour_results <- data.frame(
+  hour_block = hour_results$hour_block,
+  actual_delay_rate = hour_results$DEP_DEL15[, "mean"],
+  n = hour_results$DEP_DEL15[, "n"],
+  avg_predicted_risk = hour_results$pred_xgb[, "mean"]
+)
+
+hour_results
+```
+
+The hour-block analysis helps show whether the final model captures the broad time-of-day pattern seen earlier in the EDA. If average predicted risk rises together with the observed delay rate in later parts of the day, that suggests the model is correctly learning the accumulation of operational disruption over time. This also provides a first answer to the question of which flights are easier or harder to predict, since early-morning flights tend to be operationally simpler while later flights are more exposed to propagated delays.
+
+The model is capturing the main time-of-day pattern quite well. Both the observed delay rate and the average predicted risk increase steadily from early morning to late night, which is exactly the operational pattern we expected from the EDA and feature-engineering results. The biggest mismatch is in the evening block, where the actual delay rate is about 0.289 while the average predicted risk is about 0.264, so the model is slightly underpredicting risk there. Late-night flights look small in count but are matched very closely, while late-morning flights are predicted a bit too high.
+
+## Delay patterns by carrier
+```{r delaypattern}
+carrier_analysis <- enh24[, c("OP_UNIQUE_CARRIER", "DEP_DEL15")]
+carrier_analysis$pred_xgb <- pred_xgb1
+
+carrier_results <- aggregate(
+  cbind(DEP_DEL15, pred_xgb) ~ OP_UNIQUE_CARRIER,
+  data = carrier_analysis,
+  function(x) c(mean = mean(x), n = length(x))
+)
+
+carrier_results <- data.frame(
+  OP_UNIQUE_CARRIER = carrier_results$OP_UNIQUE_CARRIER,
+  actual_delay_rate = carrier_results$DEP_DEL15[, "mean"],
+  n = carrier_results$DEP_DEL15[, "n"],
+  avg_predicted_risk = carrier_results$pred_xgb[, "mean"]
+)
+
+carrier_results <- carrier_results[carrier_results$n >= 300, ]
+carrier_results[order(-carrier_results$actual_delay_rate), ]
+```
+
+The carrier-level analysis shows that the final model captures broad cross-carrier differences in delay risk, but not perfectly. It correctly assigns high average predicted risk to carriers with high observed delay rates, such as NK and WN, and low risk to carriers such as YX, DL, and OO. At the same time, the model underpredicts some higher-risk carriers, including F9, MQ, and OH, and overpredicts risk for 9E and B6. This suggests that carrier identity is important, but that some airline-specific operational patterns remain only partially captured by the current feature set.
+
+## Delay patterns by destination
+```{r delaypattern2}
+dest_analysis <- enh24[, c("DEST_GRP", "DEP_DEL15")]
+dest_analysis$pred_xgb <- pred_xgb1
+
+dest_results <- aggregate(
+  cbind(DEP_DEL15, pred_xgb) ~ DEST_GRP,
+  data = dest_analysis,
+  function(x) c(mean = mean(x), n = length(x))
+)
+
+dest_results <- data.frame(
+  DEST_GRP = dest_results$DEST_GRP,
+  actual_delay_rate = dest_results$DEP_DEL15[, "mean"],
+  n = dest_results$DEP_DEL15[, "n"],
+  avg_predicted_risk = dest_results$pred_xgb[, "mean"]
+)
+
+dest_results <- dest_results[dest_results$n >= 300, ]
+dest_results[order(-dest_results$actual_delay_rate), ]
+```
+
+The destination-level analysis shows that the final model captures some route-specific differences well, but not uniformly. Predicted risk is very close to observed delay rates for destinations such as MCO, RSW, BOS, and BNA, suggesting that the current feature set explains those routes reasonably well. At the same time, the model underpredicts some high-risk destinations such as SFO and PHX, while overpredicting others such as DEN, MDW, BWI, ATL, and DTW. This suggests that route-level delay behavior is not fully captured by the current features, and that any further improvement is more likely to come from richer route-sensitive features than from simply switching to additional model classes.
+
+
+## Which flights seem easier or harder to predict?
+The subgroup analysis suggests that the model performs most naturally on broad structural patterns rather than on every carrier- or route-specific detail. It captures the time-of-day pattern very well, with predicted risk rising steadily from early morning to late night, which indicates that later departures are generally riskier and more exposed to propagated delays. It also captures broad carrier and destination rankings, but some airlines and routes remain systematically underpredicted or overpredicted, especially for high-risk destinations such as SFO and PHX and for some carriers with more unusual operating patterns. Overall, the model appears to do best on common operational patterns shared across many flights, while doing less well on route- or airline-specific disruptions that are not yet fully represented in the feature set.
+
+## Accuracy Check
+```{r checkacc}
+# Naive accuracy on 2024
+naive_acc_24 <- mean(enh24$DEP_DEL15 == 0)
+cat("naive acc:", naive_acc_24)
+
+# XGBoost accuracy at threshold 0.5
+pred_class_05 <- ifelse(pred_xgb1 >= 0.5, 1, 0)
+acc_xgb_05 <- mean(pred_class_05 == y24)
+cat("xgb acc", acc_xgb_05)
+
+
+ths <- seq(0.05, 0.95, by = 0.01)
+
+acc_table <- data.frame(
+  threshold = ths,
+  accuracy = sapply(ths, function(t) {
+    mean(ifelse(pred_xgb1 >= t, 1, 0) == y24)
+  })
+)
+
+acc_table[which.max(acc_table$accuracy), ]
+```
+
+The naive classifier that always predicts “not delayed” achieves validation accuracy equal to the share of non-delayed flights, which is about 83.68 percent in 2024. Our final XGBoost model exceeds this baseline comfortably, achieving about 88.46 percent accuracy at the default 0.5 threshold and about 87.87 percent accuracy at a threshold of 0.4.
+
+
+# Predict 2025
+## Dataset Cleaning
+```{r 25dat}
+vis25 <- read.csv("flights2025_visible.csv")
+guess25 <- read.csv("flights2025_guess.csv")
+dep25_vis <- subset(vis25, ORIGIN == "PIT")
+arr25_vis <- subset(vis25, DEST == "PIT")
+dep25_guess <- subset(guess25, ORIGIN == "PIT")
+```
+
+## Build base 2025 departure table
+```{r base2025}
+# Keep original guess-row order for final submission
+dep25_guess$row_id_2025 <- seq_len(nrow(dep25_guess))
+
+# Create the same basic pre-departure fields used in training
+dep25_vis$CRS_DEP_HOUR <- dep25_vis$CRS_DEP_TIME %/% 100
+dep25_guess$CRS_DEP_HOUR <- dep25_guess$CRS_DEP_TIME %/% 100
+
+# Build DEST_GRP using the rule learned from labeled training data
+# (same rule you used before: destinations with at least 300 PIT departures in 2023)
+dest_keep <- names(table(dep23_fe$DEST)[table(dep23_fe$DEST) >= 300])
+
+dep25_vis$DEST_GRP <- ifelse(dep25_vis$DEST %in% dest_keep, dep25_vis$DEST, "OTHER")
+dep25_guess$DEST_GRP <- ifelse(dep25_guess$DEST %in% dest_keep, dep25_guess$DEST, "OTHER")
+
+# Keep the earlier SEA fix consistent with training
+dep25_vis$DEST_GRP[dep25_vis$DEST_GRP == "SEA"] <- "OTHER"
+dep25_guess$DEST_GRP[dep25_guess$DEST_GRP == "SEA"] <- "OTHER"
+
+# Quick checks
+nrow(dep25_guess)
+head(dep25_guess[, c("row_id_2025", "FL_DATE", "CRS_DEP_TIME", "CRS_DEP_HOUR",
+                     "OP_UNIQUE_CARRIER", "DEST", "DEST_GRP", "TAIL_NUM")], 10)
+
+```
+
+## Build 2025 visible history tables
+```{r 2025vis}
+# Clean visible PIT departures that can be used as earlier same-day departure history
+dep25_vis_clean <- subset(
+  dep25_vis,
+  CANCELLED == 0 & !is.na(DEP_DEL15)
+)
+
+dep25_vis_clean$CRS_DEP_HOUR <- dep25_vis_clean$CRS_DEP_TIME %/% 100
+dep25_vis_clean$DEST_GRP <- ifelse(dep25_vis_clean$DEST %in% dest_keep, dep25_vis_clean$DEST, "OTHER")
+dep25_vis_clean$DEST_GRP[dep25_vis_clean$DEST_GRP == "SEA"] <- "OTHER"
+
+# Clean visible PIT arrivals that can be used as earlier same-day arrival history
+arr25_vis_clean <- subset(
+  arr25_vis,
+  CANCELLED == 0 & !is.na(ARR_TIME) & !is.na(ARR_DEL15)
+)
+
+# Combined PIT arrival history for previous-day tail carryover
+# 2024 labeled PIT arrivals + 2025 visible PIT arrivals
+arr_hist_prevday <- rbind(
+  arr24_clean[, c("FL_DATE", "TAIL_NUM", "ARR_TIME", "ARR_DEL15", "ARR_DELAY")],
+  arr25_vis_clean[, c("FL_DATE", "TAIL_NUM", "ARR_TIME", "ARR_DEL15", "ARR_DELAY")]
+)
+
+data.frame(
+  dataset = c("dep25_vis_clean", "arr25_vis_clean", "arr_hist_prevday"),
+  n = c(nrow(dep25_vis_clean), nrow(arr25_vis_clean), nrow(arr_hist_prevday))
+)
+
+head(dep25_vis_clean[, c("FL_DATE", "CRS_DEP_TIME", "CRS_DEP_HOUR",
+                         "OP_UNIQUE_CARRIER", "DEST", "DEST_GRP",
+                         "TAIL_NUM", "DEP_DEL15")], 10)
+
+head(arr25_vis_clean[, c("FL_DATE", "ARR_TIME", "OP_UNIQUE_CARRIER",
+                         "TAIL_NUM", "ARR_DEL15", "ARR_DELAY")], 10)
+```
+
+## Add same-day departure propagation features to 2025 guess flights
+```{r 25sameday}
+add_ops_features_from_history <- function(target_df, history_df) {
+  target_df$row_tmp <- seq_len(nrow(target_df))
+  
+  # PIT-wide earlier same-day visible departure history
+  pit_hist <- history_df %>%
+    group_by(FL_DATE, CRS_DEP_TIME) %>%
+    summarise(
+      n_time = n(),
+      delayed_time = sum(DEP_DEL15),
+      .groups = "drop"
+    ) %>%
+    arrange(FL_DATE, CRS_DEP_TIME)
+  
+  target_df$pit_prev_n <- 0
+  target_df$pit_prev_delayed <- 0
+  target_df$pit_prev_delay_rate <- 0
+  
+  pit_split <- split(pit_hist, pit_hist$FL_DATE)
+  target_split <- split(seq_len(nrow(target_df)), target_df$FL_DATE)
+  
+  for (d in intersect(names(target_split), names(pit_split))) {
+    hist_d <- pit_split[[d]]
+    idx_d <- target_split[[d]]
+    
+    cum_n <- cumsum(hist_d$n_time)
+    cum_del <- cumsum(hist_d$delayed_time)
+    
+    pos <- findInterval(target_df$CRS_DEP_TIME[idx_d] - 1e-8, hist_d$CRS_DEP_TIME)
+    
+    target_df$pit_prev_n[idx_d] <- ifelse(pos > 0, cum_n[pmax(pos, 1)], 0)
+    target_df$pit_prev_delayed[idx_d] <- ifelse(pos > 0, cum_del[pmax(pos, 1)], 0)
+  }
+  
+  target_df$pit_prev_delay_rate <- ifelse(
+    target_df$pit_prev_n > 0,
+    target_df$pit_prev_delayed / target_df$pit_prev_n,
+    0
+  )
+  
+  # Same-carrier earlier same-day visible departure history
+  carrier_hist <- history_df %>%
+    group_by(FL_DATE, OP_UNIQUE_CARRIER, CRS_DEP_TIME) %>%
+    summarise(
+      n_time = n(),
+      delayed_time = sum(DEP_DEL15),
+      .groups = "drop"
+    ) %>%
+    arrange(FL_DATE, OP_UNIQUE_CARRIER, CRS_DEP_TIME)
+  
+  target_df$carrier_prev_n <- 0
+  target_df$carrier_prev_delayed <- 0
+  target_df$carrier_prev_delay_rate <- 0
+  
+  carrier_hist_split <- split(
+    carrier_hist,
+    interaction(carrier_hist$FL_DATE, carrier_hist$OP_UNIQUE_CARRIER, drop = TRUE)
+  )
+  target_carrier_split <- split(
+    seq_len(nrow(target_df)),
+    interaction(target_df$FL_DATE, target_df$OP_UNIQUE_CARRIER, drop = TRUE)
+  )
+  
+  for (key in intersect(names(target_carrier_split), names(carrier_hist_split))) {
+    hist_k <- carrier_hist_split[[key]]
+    idx_k <- target_carrier_split[[key]]
+    
+    cum_n <- cumsum(hist_k$n_time)
+    cum_del <- cumsum(hist_k$delayed_time)
+    
+    pos <- findInterval(target_df$CRS_DEP_TIME[idx_k] - 1e-8, hist_k$CRS_DEP_TIME)
+    
+    target_df$carrier_prev_n[idx_k] <- ifelse(pos > 0, cum_n[pmax(pos, 1)], 0)
+    target_df$carrier_prev_delayed[idx_k] <- ifelse(pos > 0, cum_del[pmax(pos, 1)], 0)
+  }
+  
+  target_df$carrier_prev_delay_rate <- ifelse(
+    target_df$carrier_prev_n > 0,
+    target_df$carrier_prev_delayed / target_df$carrier_prev_n,
+    0
+  )
+  
+  target_df %>% select(-row_tmp)
+}
+
+dep25_guess_fe <- add_ops_features_from_history(dep25_guess, dep25_vis_clean)
+
+colSums(is.na(dep25_guess_fe[, c(
+  "pit_prev_n", "pit_prev_delayed", "pit_prev_delay_rate",
+  "carrier_prev_n", "carrier_prev_delayed", "carrier_prev_delay_rate"
+)]))
+
+dep25_guess_fe[, c(
+  "row_id_2025", "FL_DATE", "CRS_DEP_TIME", "OP_UNIQUE_CARRIER",
+  "pit_prev_n", "pit_prev_delayed", "pit_prev_delay_rate",
+  "carrier_prev_n", "carrier_prev_delayed", "carrier_prev_delay_rate"
+)][1:10, ]
+```
+
+## Add same-day arrival propagation features to 2025 guess flights
+```{r 25samearr}
+add_arrival_features_from_history <- function(target_df, history_df) {
+  target_df$dep_sched_min <- hhmm_to_min(target_df$CRS_DEP_TIME)
+  history_df$arr_actual_min <- hhmm_to_min(history_df$ARR_TIME)
+  
+  # PIT-wide earlier-arrival history
+  arr_overall <- aggregate(
+    cbind(n_arr = rep(1, nrow(history_df)), delayed_arr = history_df$ARR_DEL15),
+    by = list(FL_DATE = history_df$FL_DATE, arr_actual_min = history_df$arr_actual_min),
+    FUN = sum
+  )
+  arr_overall <- arr_overall[order(arr_overall$FL_DATE, arr_overall$arr_actual_min), ]
+  
+  target_df$arr_prev_n <- 0
+  target_df$arr_prev_delayed <- 0
+  target_df$arr_prev_delay_rate <- 0
+  
+  split_arr_overall <- split(arr_overall, arr_overall$FL_DATE)
+  split_target_date <- split(seq_len(nrow(target_df)), target_df$FL_DATE)
+  
+  for (d in intersect(names(split_target_date), names(split_arr_overall))) {
+    arr_d <- split_arr_overall[[d]]
+    idx_d <- split_target_date[[d]]
+    
+    cum_n <- cumsum(arr_d$n_arr)
+    cum_del <- cumsum(arr_d$delayed_arr)
+    pos <- findInterval(target_df$dep_sched_min[idx_d] - 1e-8, arr_d$arr_actual_min)
+    
+    target_df$arr_prev_n[idx_d] <- ifelse(pos > 0, cum_n[pmax(pos, 1)], 0)
+    target_df$arr_prev_delayed[idx_d] <- ifelse(pos > 0, cum_del[pmax(pos, 1)], 0)
+  }
+  
+  target_df$arr_prev_delay_rate <- ifelse(
+    target_df$arr_prev_n > 0,
+    target_df$arr_prev_delayed / target_df$arr_prev_n,
+    0
+  )
+  
+  # Same-carrier earlier-arrival history
+  arr_carrier <- aggregate(
+    cbind(n_arr = rep(1, nrow(history_df)), delayed_arr = history_df$ARR_DEL15),
+    by = list(
+      FL_DATE = history_df$FL_DATE,
+      OP_UNIQUE_CARRIER = history_df$OP_UNIQUE_CARRIER,
+      arr_actual_min = history_df$arr_actual_min
+    ),
+    FUN = sum
+  )
+  arr_carrier <- arr_carrier[order(arr_carrier$FL_DATE,
+                                   arr_carrier$OP_UNIQUE_CARRIER,
+                                   arr_carrier$arr_actual_min), ]
+  
+  target_df$arr_carrier_prev_n <- 0
+  target_df$arr_carrier_prev_delayed <- 0
+  target_df$arr_carrier_prev_delay_rate <- 0
+  
+  split_arr_carrier <- split(
+    arr_carrier,
+    interaction(arr_carrier$FL_DATE, arr_carrier$OP_UNIQUE_CARRIER, drop = TRUE)
+  )
+  split_target_carrier <- split(
+    seq_len(nrow(target_df)),
+    interaction(target_df$FL_DATE, target_df$OP_UNIQUE_CARRIER, drop = TRUE)
+  )
+  
+  for (key in intersect(names(split_target_carrier), names(split_arr_carrier))) {
+    arr_k <- split_arr_carrier[[key]]
+    idx_k <- split_target_carrier[[key]]
+    
+    cum_n <- cumsum(arr_k$n_arr)
+    cum_del <- cumsum(arr_k$delayed_arr)
+    pos <- findInterval(target_df$dep_sched_min[idx_k] - 1e-8, arr_k$arr_actual_min)
+    
+    target_df$arr_carrier_prev_n[idx_k] <- ifelse(pos > 0, cum_n[pmax(pos, 1)], 0)
+    target_df$arr_carrier_prev_delayed[idx_k] <- ifelse(pos > 0, cum_del[pmax(pos, 1)], 0)
+  }
+  
+  target_df$arr_carrier_prev_delay_rate <- ifelse(
+    target_df$arr_carrier_prev_n > 0,
+    target_df$arr_carrier_prev_delayed / target_df$arr_carrier_prev_n,
+    0
+  )
+  
+  target_df
+}
+
+dep25_guess_fe <- add_arrival_features_from_history(dep25_guess_fe, arr25_vis_clean)
+
+colSums(is.na(dep25_guess_fe[, c(
+  "arr_prev_n", "arr_prev_delayed", "arr_prev_delay_rate",
+  "arr_carrier_prev_n", "arr_carrier_prev_delayed", "arr_carrier_prev_delay_rate"
+)]))
+
+dep25_guess_fe[, c(
+  "row_id_2025", "FL_DATE", "CRS_DEP_TIME", "OP_UNIQUE_CARRIER",
+  "arr_prev_n", "arr_prev_delayed", "arr_prev_delay_rate",
+  "arr_carrier_prev_n", "arr_carrier_prev_delayed", "arr_carrier_prev_delay_rate"
+)][1:10, ]
+```
+
+## Add same-day same-tail features to 2025 guess flights
+```{r samedaytail}
+add_tail_features_from_history <- function(target_df, history_df) {
+  target_df$dep_sched_min <- hhmm_to_min(target_df$CRS_DEP_TIME)
+  history_df$arr_actual_min <- hhmm_to_min(history_df$ARR_TIME)
+  
+  target_df$TAIL_NUM <- as.character(target_df$TAIL_NUM)
+  history_df$TAIL_NUM <- as.character(history_df$TAIL_NUM)
+  
+  target_df$tail_prev_arr_exists <- 0
+  target_df$tail_prev_arr_del15 <- 0
+  target_df$tail_prev_arr_delay <- 0
+  target_df$tail_turn_time_min <- -1
+  
+  target_split <- split(
+    seq_len(nrow(target_df)),
+    interaction(target_df$FL_DATE, target_df$TAIL_NUM, drop = TRUE)
+  )
+  
+  history_split <- split(
+    history_df,
+    interaction(history_df$FL_DATE, history_df$TAIL_NUM, drop = TRUE)
+  )
+  
+  common_keys <- intersect(names(target_split), names(history_split))
+  
+  for (key in common_keys) {
+    idx_k <- target_split[[key]]
+    hist_k <- history_split[[key]]
+    
+    hist_k <- hist_k[order(hist_k$arr_actual_min), ]
+    
+    pos <- findInterval(target_df$dep_sched_min[idx_k] - 1e-8, hist_k$arr_actual_min)
+    has_prev <- pos > 0
+    
+    if (any(has_prev)) {
+      matched_rows <- pos[has_prev]
+      
+      target_df$tail_prev_arr_exists[idx_k[has_prev]] <- 1
+      target_df$tail_prev_arr_del15[idx_k[has_prev]] <- hist_k$ARR_DEL15[matched_rows]
+      
+      arr_delay_vals <- if ("ARR_DELAY" %in% names(hist_k)) hist_k$ARR_DELAY else rep(0, nrow(hist_k))
+      arr_delay_vals[is.na(arr_delay_vals)] <- 0
+      
+      target_df$tail_prev_arr_delay[idx_k[has_prev]] <- arr_delay_vals[matched_rows]
+      target_df$tail_turn_time_min[idx_k[has_prev]] <-
+        target_df$dep_sched_min[idx_k[has_prev]] - hist_k$arr_actual_min[matched_rows]
+    }
+  }
+  
+  target_df
+}
+
+dep25_guess_fe <- add_tail_features_from_history(dep25_guess_fe, arr25_vis_clean)
+
+colSums(is.na(dep25_guess_fe[, c(
+  "tail_prev_arr_exists",
+  "tail_prev_arr_del15",
+  "tail_prev_arr_delay",
+  "tail_turn_time_min"
+)]))
+
+table(dep25_guess_fe$tail_prev_arr_exists > 0)
+mean(dep25_guess_fe$tail_prev_arr_exists > 0)
+
+dep25_guess_fe[dep25_guess_fe$tail_prev_arr_exists == 1, c(
+  "row_id_2025", "FL_DATE", "CRS_DEP_TIME", "TAIL_NUM",
+  "tail_prev_arr_exists", "tail_prev_arr_del15",
+  "tail_prev_arr_delay", "tail_turn_time_min"
+)][1:10, ]
+
+```
+
+## Add previous-day same-tail carryover features to 2025 guess flights
+```{r 25gps}
+add_prevday_tail_features_from_history <- function(target_df, history_df) {
+  target_df$TAIL_NUM <- as.character(target_df$TAIL_NUM)
+  history_df$TAIL_NUM <- as.character(history_df$TAIL_NUM)
+  
+  target_date <- as.Date(as.POSIXct(target_df$FL_DATE, format = "%m/%d/%Y %I:%M:%S %p"))
+  history_date <- as.Date(as.POSIXct(history_df$FL_DATE, format = "%m/%d/%Y %I:%M:%S %p"))
+  
+  target_sched_min <- hhmm_to_min(target_df$CRS_DEP_TIME)
+  history_arr_min <- hhmm_to_min(history_df$ARR_TIME)
+  
+  target_sched_dt <- as.POSIXct(target_date) + target_sched_min * 60
+  history_arr_dt <- as.POSIXct(history_date) + history_arr_min * 60
+  
+  arr_delay_vals <- if ("ARR_DELAY" %in% names(history_df)) history_df$ARR_DELAY else rep(0, nrow(history_df))
+  arr_delay_vals[is.na(arr_delay_vals)] <- 0
+  
+  hist_last_prevday <- data.frame(
+    TAIL_NUM = history_df$TAIL_NUM,
+    arr_date = history_date,
+    ARR_DEL15 = history_df$ARR_DEL15,
+    ARR_DELAY = arr_delay_vals,
+    arr_actual_dt = history_arr_dt
+  )
+  
+  hist_last_prevday <- hist_last_prevday[
+    !is.na(hist_last_prevday$TAIL_NUM) & hist_last_prevday$TAIL_NUM != "",
+  ]
+  
+  hist_last_prevday <- hist_last_prevday[
+    order(hist_last_prevday$TAIL_NUM, hist_last_prevday$arr_date, hist_last_prevday$arr_actual_dt),
+  ]
+  
+  hist_last_prevday <- hist_last_prevday[
+    !duplicated(paste(hist_last_prevday$TAIL_NUM, hist_last_prevday$arr_date), fromLast = TRUE),
+  ]
+  
+  prev_date <- target_date - 1
+  
+  key_hist <- paste(hist_last_prevday$TAIL_NUM, hist_last_prevday$arr_date)
+  key_target <- paste(target_df$TAIL_NUM, prev_date)
+  
+  m <- match(key_target, key_hist)
+  
+  target_df$tail_prevday_arr_exists <- as.integer(!is.na(m))
+  target_df$tail_prevday_arr_del15 <- 0
+  target_df$tail_prevday_arr_delay <- 0
+  target_df$tail_prevday_turn_time_min <- -1
+  
+  has_match <- !is.na(m)
+  
+  target_df$tail_prevday_arr_del15[has_match] <- hist_last_prevday$ARR_DEL15[m[has_match]]
+  target_df$tail_prevday_arr_delay[has_match] <- hist_last_prevday$ARR_DELAY[m[has_match]]
+  target_df$tail_prevday_turn_time_min[has_match] <- as.numeric(
+    difftime(target_sched_dt[has_match], hist_last_prevday$arr_actual_dt[m[has_match]], units = "mins")
+  )
+  
+  target_df
+}
+
+dep25_guess_fe <- add_prevday_tail_features_from_history(dep25_guess_fe, arr_hist_prevday)
+
+colSums(is.na(dep25_guess_fe[, c(
+  "tail_prevday_arr_exists",
+  "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay",
+  "tail_prevday_turn_time_min"
+)]))
+
+table(dep25_guess_fe$tail_prevday_arr_exists > 0)
+mean(dep25_guess_fe$tail_prevday_arr_exists > 0)
+
+dep25_guess_fe[dep25_guess_fe$tail_prevday_arr_exists == 1, c(
+  "row_id_2025", "FL_DATE", "CRS_DEP_TIME", "TAIL_NUM",
+  "tail_prevday_arr_exists", "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay", "tail_prevday_turn_time_min"
+)][1:10, ]
+```
+
+## Build final training and 2025 scoring tables
+```{r finaltrain}
+# Rebuild final labeled training tables from the best feature set only
+train23_final <- enh23[, c(
+  "DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER", "DEST_GRP",
+  "pit_prev_n", "pit_prev_delay_rate",
+  "carrier_prev_n", "carrier_prev_delay_rate",
+  "arr_prev_n", "arr_prev_delay_rate",
+  "arr_carrier_prev_n", "arr_carrier_prev_delay_rate",
+  "tail_prev_arr_exists", "tail_prev_arr_del15",
+  "tail_prev_arr_delay", "tail_turn_time_min",
+  "tail_prevday_arr_exists", "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay", "tail_prevday_turn_time_min"
+)]
+
+train24_final <- enh24[, c(
+  "DEP_DEL15", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER", "DEST_GRP",
+  "pit_prev_n", "pit_prev_delay_rate",
+  "carrier_prev_n", "carrier_prev_delay_rate",
+  "arr_prev_n", "arr_prev_delay_rate",
+  "arr_carrier_prev_n", "arr_carrier_prev_delay_rate",
+  "tail_prev_arr_exists", "tail_prev_arr_del15",
+  "tail_prev_arr_delay", "tail_turn_time_min",
+  "tail_prevday_arr_exists", "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay", "tail_prevday_turn_time_min"
+)]
+
+score25_final <- dep25_guess_fe[, c(
+  "row_id_2025",
+  "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER", "DEST_GRP",
+  "pit_prev_n", "pit_prev_delay_rate",
+  "carrier_prev_n", "carrier_prev_delay_rate",
+  "arr_prev_n", "arr_prev_delay_rate",
+  "arr_carrier_prev_n", "arr_carrier_prev_delay_rate",
+  "tail_prev_arr_exists", "tail_prev_arr_del15",
+  "tail_prev_arr_delay", "tail_turn_time_min",
+  "tail_prevday_arr_exists", "tail_prevday_arr_del15",
+  "tail_prevday_arr_delay", "tail_prevday_turn_time_min"
+)]
+
+# Combine labeled 2023 + 2024 training data
+train_all_final <- rbind(train23_final, train24_final)
+
+# Apply the final transformations used by the winning model
+prepare_final_features <- function(df, is_score = FALSE) {
+  df$MONTH <- factor(df$MONTH)
+  df$DAY_OF_WEEK <- factor(df$DAY_OF_WEEK)
+  df$CRS_DEP_HOUR <- factor(df$CRS_DEP_HOUR)
+  df$OP_UNIQUE_CARRIER <- factor(df$OP_UNIQUE_CARRIER)
+  df$DEST_GRP <- factor(df$DEST_GRP)
+  
+  df$log_pit_prev_n <- log1p(df$pit_prev_n)
+  df$log_carrier_prev_n <- log1p(df$carrier_prev_n)
+  df$log_arr_prev_n <- log1p(df$arr_prev_n)
+  df$log_arr_carrier_prev_n <- log1p(df$arr_carrier_prev_n)
+  
+  df$tail_turn_under_60 <- as.integer(
+    df$tail_prev_arr_exists == 1 &
+      df$tail_turn_time_min >= 0 &
+      df$tail_turn_time_min <= 60
+  )
+  
+  df$tail_prevday_turn_under_600 <- as.integer(
+    df$tail_prevday_arr_exists == 1 &
+      df$tail_prevday_turn_time_min >= 0 &
+      df$tail_prevday_turn_time_min <= 600
+  )
+  
+  df$tail_prev_arr_delay_cap <- pmin(pmax(df$tail_prev_arr_delay, -30), 180)
+  df$tail_turn_time_min_cap <- pmin(pmax(df$tail_turn_time_min, 0), 600)
+  df$tail_prevday_arr_delay_cap <- pmin(pmax(df$tail_prevday_arr_delay, -30), 180)
+  df$tail_prevday_turn_time_min_cap <- pmin(pmax(df$tail_prevday_turn_time_min, 0), 1440)
+  
+  df
+}
+
+train_all_final <- prepare_final_features(train_all_final)
+score25_final <- prepare_final_features(score25_final, is_score = TRUE)
+
+# Align factor levels in 2025 to the training data
+score25_final$MONTH <- factor(score25_final$MONTH, levels = levels(train_all_final$MONTH))
+score25_final$DAY_OF_WEEK <- factor(score25_final$DAY_OF_WEEK, levels = levels(train_all_final$DAY_OF_WEEK))
+score25_final$CRS_DEP_HOUR <- factor(score25_final$CRS_DEP_HOUR, levels = levels(train_all_final$CRS_DEP_HOUR))
+score25_final$OP_UNIQUE_CARRIER <- factor(score25_final$OP_UNIQUE_CARRIER, levels = levels(train_all_final$OP_UNIQUE_CARRIER))
+score25_final$DEST_GRP <- factor(score25_final$DEST_GRP, levels = levels(train_all_final$DEST_GRP))
+
+colnames(train_all_final)
+colnames(score25_final)
+
+dim(train_all_final)
+dim(score25_final)
+
+head(score25_final[, c(
+  "row_id_2025", "MONTH", "DAY_OF_WEEK", "CRS_DEP_HOUR",
+  "OP_UNIQUE_CARRIER", "DEST_GRP",
+  "pit_prev_delay_rate", "arr_prev_delay_rate",
+  "tail_prev_arr_exists", "tail_prevday_arr_exists",
+  "tail_prev_arr_delay_cap", "tail_prevday_arr_delay_cap"
+)], 10)
+```
+
+## Fit final XGBoost on 2023 plus 2024 and score 2025
+```{r xgb2025}
+# Final feature formula: match the winning XGBoost feature set exactly
+final_formula <- DEP_DEL15 ~ MONTH + DAY_OF_WEEK + CRS_DEP_HOUR +
+  OP_UNIQUE_CARRIER + DEST_GRP +
+  pit_prev_delay_rate + carrier_prev_delay_rate +
+  log_pit_prev_n + log_carrier_prev_n +
+  arr_prev_delay_rate + arr_carrier_prev_delay_rate +
+  log_arr_prev_n + log_arr_carrier_prev_n +
+  tail_prev_arr_exists + tail_prev_arr_del15 + tail_turn_under_60 +
+  tail_prevday_arr_exists + tail_prevday_arr_del15 + tail_prevday_turn_under_600 +
+  tail_prev_arr_delay_cap + tail_turn_time_min_cap +
+  tail_prevday_arr_delay_cap + tail_prevday_turn_time_min_cap
+
+# Build matrices
+x_train_all <- model.matrix(final_formula, data = train_all_final)[, -1]
+y_train_all <- train_all_final$DEP_DEL15
+
+x_score25 <- model.matrix(
+  ~ MONTH + DAY_OF_WEEK + CRS_DEP_HOUR +
+    OP_UNIQUE_CARRIER + DEST_GRP +
+    pit_prev_delay_rate + carrier_prev_delay_rate +
+    log_pit_prev_n + log_carrier_prev_n +
+    arr_prev_delay_rate + arr_carrier_prev_delay_rate +
+    log_arr_prev_n + log_arr_carrier_prev_n +
+    tail_prev_arr_exists + tail_prev_arr_del15 + tail_turn_under_60 +
+    tail_prevday_arr_exists + tail_prevday_arr_del15 + tail_prevday_turn_under_600 +
+    tail_prev_arr_delay_cap + tail_turn_time_min_cap +
+    tail_prevday_arr_delay_cap + tail_prevday_turn_time_min_cap,
+  data = score25_final
+)[, -1]
+
+# Make sure score matrix columns match training matrix exactly
+missing_in_score <- setdiff(colnames(x_train_all), colnames(x_score25))
+extra_in_score <- setdiff(colnames(x_score25), colnames(x_train_all))
+
+if (length(missing_in_score) > 0) {
+  add_mat <- matrix(0, nrow = nrow(x_score25), ncol = length(missing_in_score))
+  colnames(add_mat) <- missing_in_score
+  x_score25 <- cbind(x_score25, add_mat)
+}
+
+if (length(extra_in_score) > 0) {
+  x_score25 <- x_score25[, !(colnames(x_score25) %in% extra_in_score), drop = FALSE]
+}
+
+x_score25 <- x_score25[, colnames(x_train_all), drop = FALSE]
+
+dim(x_train_all)
+dim(x_score25)
+
+# Refit final XGBoost using the winning initial parameter setup
+dtrain_all <- xgb.DMatrix(data = x_train_all, label = y_train_all)
+dscore25 <- xgb.DMatrix(data = x_score25)
+
+final_params <- list(
+  objective = "binary:logistic",
+  eval_metric = "auc",
+  booster = "gbtree",
+  eta = 0.05,
+  max_depth = 6,
+  min_child_weight = 5,
+  subsample = 0.8,
+  colsample_bytree = 0.8
+)
+
+# Use the best iteration from your winning xgb_fit1 if available
+best_iter_final <- xgb.attr(xgb_fit1, "best_iteration")
+if (is.null(best_iter_final)) {
+  best_iter_final <- 144
+} else {
+  best_iter_final <- as.integer(best_iter_final)
+}
+
+xgb_final_2025 <- xgb.train(
+  params = final_params,
+  data = dtrain_all,
+  nrounds = best_iter_final,
+  verbose = 0
+)
+
+delay.guesses <- predict(xgb_final_2025, newdata = dscore25)
+
+# Keep exact guess-file order
+delay.guesses <- delay.guesses[order(score25_final$row_id_2025)]
+
+length(delay.guesses)
+range(delay.guesses)
+head(delay.guesses, 10)
+```
+
+## Final Submission
+```{r submission}
+test.acc <- 0.1154   # validation-based estimated error rate: 1 - 0.8846
+
+team.name <- "JiabaoYe"
+
+# Sanity checks
+stopifnot(length(delay.guesses) == nrow(guess25))
+stopifnot(all(delay.guesses >= 0 & delay.guesses <= 1))
+stopifnot(length(test.acc) == 1)
+stopifnot(is.character(team.name))
+
+# Save final prediction submission file
+save(
+  list = c("delay.guesses", "test.acc", "team.name"),
+  file = "JiabaoYe462final.RData"
+)
+
+rm(list = ls())
+
+load("JiabaoYe462final.RData")
+
+ls()
+length(delay.guesses)
+summary(delay.guesses)
+test.acc
+team.name
+```
+
+
